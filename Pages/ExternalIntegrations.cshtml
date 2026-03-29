@@ -570,6 +570,54 @@
                     }
                 });
 
+                // FIX FOR BROWSER BACK BUTTON (SYNC DOM WITH URL)
+                window.addEventListener('pageshow', (event) => {
+                    const params = new URLSearchParams(window.location.search);
+                    
+                    if (Array.from(params.keys()).length > 0) {
+                        const syncMap = {
+                            'Offset': 'Offset',
+                            'ArtistOffset': 'ArtistOffset',
+                            'ReturnToArtists': 'ReturnToArtists',
+                            'ViewMode': 'viewModeSelect',
+                            'Site': 'siteSelect',
+                            'ServiceType': 'serviceSelect',
+                            'SearchUser': 'SearchUser'
+                        };
+
+                        for (const [paramName, elementId] of Object.entries(syncMap)) {
+                            const el = document.getElementById(elementId);
+                            if (el) {
+                                if (params.has(paramName)) {
+                                    el.value = params.get(paramName);
+                                } else {
+                                    // Reset to defaults if param is missing to prevent stale bfcache values
+                                    if (el.tagName === 'SELECT') {
+                                        el.selectedIndex = 0;
+                                    } else if (paramName === 'Offset' || paramName === 'ArtistOffset') {
+                                        el.value = '0';
+                                    } else if (paramName === 'ReturnToArtists') {
+                                        el.value = 'false';
+                                    } else {
+                                        el.value = '';
+                                    }
+                                }
+                            }
+                        }
+
+                        toggleFilters();
+                        updateServiceOptions();
+                        updateSearchLabels();
+                    }
+
+                    // Reset dynamic offset so clicking "Load More" after "Back" works perfectly
+                    const offsetInput = document.getElementById('Offset');
+                    if (offsetInput) {
+                        let currentOffset = parseInt(offsetInput.value) || 0;
+                        dynamicNextOffset = currentOffset + 50;
+                    }
+                });
+
                 // --- 1. REDDIT REGISTRY LOGIC ---
                 function getVerificationToken() {
                     const tokenInput = document.querySelector('input[name="__RequestVerificationToken"]');
@@ -824,6 +872,15 @@
                                 ? `<button type="button" onclick="loadPrevPage()" class="btn btn-outline-dark mt-3 me-2"><i class="bi bi-arrow-left"></i> Previous Page</button>`
                                 : '';
 
+                            // Check if we came from artists and are currently looking at posts
+                            const returnToArtists = document.getElementById('ReturnToArtists').value === 'true';
+                            const isPostsView = document.getElementById('viewModeSelect').value === 'posts';
+                            let backToArtistBtnHtml = '';
+                            
+                            if (returnToArtists && isPostsView) {
+                                backToArtistBtnHtml = `<button type="button" onclick="backToArtists()" class="btn btn-outline-dark mt-3 me-2"><i class="bi bi-person-circle"></i> Back to Artists</button>`;
+                            }
+
                             // Replace spinner with warning directly in the grid
                             if (resultsContainer.innerHTML.includes('spinner-grow') || isEndOfFeed) {
                                 resultsContainer.innerHTML = `
@@ -832,6 +889,7 @@
                                         <h4 class="fw-bold text-warning">${isEndOfFeed ? 'End of Feed' : 'Notice'}</h4>
                                         <p class="text-muted">${data.payload}</p>
                                         ${prevBtnHtml}
+                                        ${backToArtistBtnHtml}
                                         <button type="button" onclick="document.getElementById('Offset').value='0'; document.getElementById('filterForm').submit();" class="btn btn-outline-secondary mt-3"><i class="bi bi-arrow-counterclockwise"></i> Back to Start</button>
                                     </div>
                                 `;
