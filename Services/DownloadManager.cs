@@ -237,26 +237,37 @@ namespace Siphon.Services
             string pendingFilePath = Path.Combine(_env.WebRootPath, "Lookups", "PendingFileURLs.json");
             var pendingFiles = new PendingVideoUrlContainer();
 
-            if (!Directory.Exists(Path.Combine(_env.WebRootPath, "Lookups")))
+            try
             {
-                Directory.CreateDirectory(Path.Combine(_env.WebRootPath, "Lookups"));
-            }
-
-            if (!File.Exists(pendingFilePath))
-            {
-                pendingFiles.Urls.Add(fileName, url);
-            }
-            else
-            {
-                pendingFiles = JsonHandler.DeserializeJsonFile<PendingVideoUrlContainer>(pendingFilePath);
-
-                if (!pendingFiles.Urls.ContainsKey(fileName))
+                if (!Directory.Exists(Path.Combine(_env.WebRootPath, "Lookups")))
                 {
+                    Directory.CreateDirectory(Path.Combine(_env.WebRootPath, "Lookups"));
+                }
+
+                if (!File.Exists(pendingFilePath))
+                {
+                    File.Create(pendingFilePath).Dispose();
                     pendingFiles.Urls.Add(fileName, url);
                 }
-            }
+                else
+                {
+                    pendingFiles = JsonHandler.DeserializeJsonFile<PendingVideoUrlContainer>(pendingFilePath);
 
-            JsonHandler.SerializeJsonFile(pendingFilePath, pendingFiles);
+                    if (!pendingFiles.Urls.ContainsKey(fileName))
+                    {
+                        pendingFiles.Urls.Add(fileName, url);
+                    }
+                }
+
+                JsonHandler.SerializeJsonFile(pendingFilePath, pendingFiles);
+            }
+            catch (Exception error)
+            {
+                _logger.LogError(error, $"Failed to add URL to pending files for {fileName}, error: {error.Message}");
+                _logger.LogError($" Stack Trace:");
+                _logger.LogError($"     {error.StackTrace}");
+            }
+            
         }
 
         private void CleanupJobFiles(DownloadJob job)
