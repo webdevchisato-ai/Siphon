@@ -1,6 +1,8 @@
 ﻿using Microsoft.Extensions.Logging;
-using PuppeteerSharp;
+using System.Net;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+
 namespace Siphon.Services.LegacyDownloaders.Video
 {
     public class Rule34Downloader
@@ -8,13 +10,17 @@ namespace Siphon.Services.LegacyDownloaders.Video
         private string _path, _url;
         private DownloadJob _job;
         private readonly ILogger _logger;
+        private readonly string _userId;
+        private readonly string _apiKey;
 
-        public Rule34Downloader(string p, string u, DownloadJob job, ILogger logger)
+        public Rule34Downloader(string p, string u, DownloadJob job, ILogger logger, string userId = "", string apiKey = "")
         {
             _path = p;
             _url = u;
             _job = job;
             _logger = logger;
+            _userId = userId;
+            _apiKey = apiKey;
         }
 
         public async Task Download(CancellationToken token)
@@ -26,127 +32,84 @@ namespace Siphon.Services.LegacyDownloaders.Video
 
                 string name = "Identifying...";
                 string fullPath = null;
-                IBrowser browser = null;
 
                 try
                 {
-                    _job.Status = $"Initializing Rule34 Scraper (Try {attempt})...";
-                    _logger.LogInformation($"Attempt {attempt}: Initializing Rule34 Scraper for {_url}");
+                    _job.Status = $"Initializing API Request (Try {attempt})...";
+                    _logger.LogInformation($"Attempt {attempt}: Initializing API Request for {_url}");
 
-                    await new BrowserFetcher().DownloadAsync();
+                    string videoSrc = _url;
 
-                    browser = await Puppeteer.LaunchAsync(new LaunchOptions
+                    // We extract just the path to avoid query parameters throwing off the EndsWith check 
+                    // (e.g. .mp4?17629815)
+                    string urlPath = "";
+                    try { urlPath = new Uri(_url).AbsolutePath; }
+                    catch { urlPath = _url; }
+
+                    // If it's not a direct link, query the API to get the source
+                    if (!urlPath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) && !urlPath.EndsWith(".webm", StringComparison.OrdinalIgnoreCase))
                     {
-                        Headless = true,
-                        Args = new[] { "--no-sandbox", "--proxy-server=socks5://127.0.0.1:9050" }
-                    });
+                        _job.Status = "Fetching post data from API...";
 
-                    var page = await browser.NewPageAsync();
+                        var idMatch = Regex.Match(_url, @"id=(\d+)");
+                        if (!idMatch.Success)
+                            throw new Exception("Could not extract Post ID from the provided URL.");
 
-                    // --- Stealth Tweaks ---
-                    // Hide headless status and add standard headers
-                    await page.SetUserAgentAsync("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36");
-                    await page.SetExtraHttpHeadersAsync(new Dictionary<string, string>
-                    {
-                        { "Accept-Language", "en-US,en;q=0.9" }
-                    });
+                        string postId = idMatch.Groups[1].Value;
+                        string apiUrl = $"https://api.rule34.xxx/index.php?page=dapi&s=post&q=index&json=1&id={postId}&user_id={_userId}&api_key={_apiKey}";
 
-                    _job.Status = "Navigating to Page...";
-                    _logger.LogInformation($"Attempt {attempt}: Navigating to {_url}");
-
-                    await page.GoToAsync(_url, new NavigationOptions { WaitUntil = new[] { WaitUntilNavigation.Networkidle2 } }).WaitAsync(token);
-
-                    // --- Cloudflare Check ---
-                    var pageTitle = await page.GetTitleAsync();
-                    if (pageTitle != null && pageTitle.Contains("Just a moment"))
-                    {
-                        _logger.LogWarning($"Attempt {attempt}: Cloudflare challenge detected. Attempting bypass...");
-                        _job.Status = "Bypassing Cloudflare challenge...";
-
-                        try
+                        var proxy = new WebProxy("socks5://127.0.0.1:9050");
+                        var handler = new HttpClientHandler
                         {
-                            // Give the Turnstile widget a moment to load
-                            var cfIframe = await page.WaitForSelectorAsync("iframe", new WaitForSelectorOptions { Timeout = 5000 });
-                            if (cfIframe != null)
-                            {
-                                await Task.Delay(2000, token); // Brief pause before interaction
-                                var box = await cfIframe.BoundingBoxAsync();
-                                if (box != null)
-                                {
-                                    // Simulate a human click in the center of the Turnstile widget
-                                    await page.Mouse.ClickAsync(box.X + box.Width / 2, box.Y + box.Height / 2);
-                                    _logger.LogInformation($"Attempt {attempt}: Clicked Cloudflare Turnstile widget.");
-                                }
-                            }
-                        }
-                        catch
+                            Proxy = proxy,
+                            UseProxy = true,
+                            AutomaticDecompression = DecompressionMethods.All
+                        };
+
+                        using var client = new HttpClient(handler);
+                        client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+
+                        var response = await client.GetAsync(apiUrl, token);
+
+                        string jsonContent = await response.Content.ReadAsStringAsync(token);
+
+                        _logger.LogInformation($"[DEBUG] Attempt {attempt} - HTTP Status: {(int)response.StatusCode} {response.ReasonPhrase}");
+                        string logSafeContent = jsonContent.Length > 1000 ? jsonContent.Substring(0, 1000) + "... [TRUNCATED]" : jsonContent;
+                        _logger.LogInformation($"[DEBUG] Attempt {attempt} - Raw API Response: {logSafeContent}");
+
+                        if (!response.IsSuccessStatusCode)
                         {
-                            _logger.LogDebug($"Attempt {attempt}: No visible Cloudflare iframe found to click, waiting for auto-resolve.");
+                            throw new Exception($"HTTP {(int)response.StatusCode} Error. See logs for raw response.");
                         }
 
-                        try
-                        {
-                            // Wait for the video player or sidebar to appear, indicating CF passed
-                            await page.WaitForSelectorAsync("#gelcomVideoPlayer, .link-list", new WaitForSelectorOptions { Timeout = 25000 }).WaitAsync(token);
-                            _logger.LogInformation($"Attempt {attempt}: Cloudflare challenge bypassed successfully.");
-                        }
-                        catch (Exception)
-                        {
-                            throw new Exception("Cloudflare challenge did not resolve. Tor IP may be hard-blocked, or Headless detection triggered.");
-                        }
-                    }
+                        if (string.IsNullOrWhiteSpace(jsonContent) || jsonContent == "[]" || jsonContent.Contains("Missing authentication"))
+                            throw new Exception($"API returned empty, invalid, or unauthorized response. Raw content logged.");
 
-                    // Extract Title for Filename
-                    try
-                    {
-                        var titleElement = await page.GetTitleAsync();
-                        string rawTitle = Regex.Replace(titleElement, @"Rule 34 - (.*) \| \d+.*", "$1");
-                        name = SharedScraperLogic.SanitizeFileName(SharedScraperLogic.CleanTitle(rawTitle), _path);
+                        var rootNode = JsonNode.Parse(jsonContent);
+                        var postsArray = rootNode as JsonArray;
 
+                        if (postsArray == null || postsArray.Count == 0)
+                            throw new Exception("No post found for the given ID.");
+
+                        var postNode = postsArray[0];
+
+                        videoSrc = postNode["file_url"]?.ToString();
+                        string rawTags = postNode["tags"]?.ToString() ?? "Untitled";
+
+                        if (string.IsNullOrEmpty(videoSrc))
+                            throw new Exception("Could not extract a valid download link from the API response.");
+
+                        name = SharedScraperLogic.SanitizeFileName(SharedScraperLogic.CleanTitle(rawTags), _path);
                         if (name.Length > 150) name = name.Substring(0, 150);
-                        _logger.LogInformation($"Attempt {attempt}: Extracted title '{name}'");
+
+                        _logger.LogInformation($"Attempt {attempt}: Extracted title '{name}' and video source '{videoSrc}'");
                     }
-                    catch (Exception ex)
+                    else
                     {
-                        name = "Rule34_" + DateTime.Now.Ticks;
-                        _logger.LogWarning(ex, $"Attempt {attempt}: Failed to extract title. Defaulting to '{name}'");
+                        // Fallback if the URL passed was already a direct file URL. We use the existing 
+                        // job filename if it has one so we don't wipe out the tags we gathered in the lookup.
+                        name = !string.IsNullOrWhiteSpace(_job.Filename) ? _job.Filename : "Rule34_" + DateTime.Now.Ticks;
                     }
-
-                    _job.Status = "Locating video source...";
-
-                    // Wait for the video player or the sidebar links to appear in the DOM
-                    await page.WaitForSelectorAsync("#gelcomVideoPlayer, .link-list", new WaitForSelectorOptions { Timeout = 15000 }).WaitAsync(token);
-
-                    // Extract the direct link from the sidebar, the download button, or the video source
-                    var videoSrc = await page.EvaluateFunctionAsync<string>(@"() => {
-                        // 1. Try to find the 'Original image' link in the sidebar (most reliable for direct source)
-                        const origLink = Array.from(document.querySelectorAll('.link-list a')).find(a => a.textContent.trim() === 'Original image');
-                        if (origLink && origLink.href && origLink.href !== '' && !origLink.href.endsWith('#')) {
-                            return origLink.href;
-                        }
-
-                        // 2. Try the JS populated download button
-                        const downloadBtn = document.querySelector('#gelcomVideoPlayer_download');
-                        if (downloadBtn && downloadBtn.href && downloadBtn.href !== '' && !downloadBtn.href.endsWith('#')) {
-                            return downloadBtn.href;
-                        }
-
-                        // 3. Fallback: Grab it directly from the video tag
-                        const v = document.querySelector('#gelcomVideoPlayer');
-                        if (v && v.src) return v.src;
-                        
-                        // 4. Fallback: Grab it from the source tag inside the video
-                        const s = document.querySelector('#gelcomVideoPlayer source');
-                        return s ? s.src : null;
-                    }");
-
-                    if (string.IsNullOrEmpty(videoSrc))
-                        throw new Exception("Could not extract a valid download link from the player.");
-
-                    _logger.LogInformation($"Attempt {attempt}: Found video source: {videoSrc}");
-
-                    await browser.CloseAsync();
-                    browser = null;
 
                     token.ThrowIfCancellationRequested();
 
@@ -163,14 +126,12 @@ namespace Siphon.Services.LegacyDownloaders.Video
                 catch (OperationCanceledException)
                 {
                     _logger.LogWarning($"Download canceled for {_url}");
-                    if (browser != null && !browser.IsClosed) await browser.CloseAsync();
                     if (!string.IsNullOrEmpty(fullPath) && File.Exists(fullPath)) try { File.Delete(fullPath); } catch { }
                     throw;
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogError(ex, $"Attempt {attempt}: Error scraping/downloading {_url}");
-                    if (browser != null && !browser.IsClosed) await browser.CloseAsync();
+                    _logger.LogError(ex, $"Attempt {attempt}: Error fetching/downloading {_url}");
                     if (!string.IsNullOrEmpty(fullPath) && File.Exists(fullPath)) try { File.Delete(fullPath); } catch { }
 
                     if (attempt == maxRetries)
@@ -178,7 +139,7 @@ namespace Siphon.Services.LegacyDownloaders.Video
                         _logger.LogError($"Max retries reached for {_url}. Failing job.");
                         throw;
                     }
-                    _job.Status = $"Rule34 Error: {ex.Message}. Retrying...";
+                    _job.Status = $"API Error: {ex.Message}. Retrying...";
                     await Task.Delay(2000, token);
                 }
             }

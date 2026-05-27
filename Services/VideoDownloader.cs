@@ -77,9 +77,11 @@ namespace Siphon.Services
                 else if (job.Url.Contains("rule34video.com"))
                     await new Rule34VideoDownloader(_downloadPath, job.Url, job, _logger).Download(token);
                 else if (job.Url.Contains("rule34.xxx"))
-                    await new Rule34Downloader(_downloadPath, job.Url, job, _logger).Download(token);
+                    await new Rule34Downloader(_downloadPath, job.Url, job, _logger, _rule34UserID, _rule34APIKey).Download(token);
                 else if (job.Url.Contains("reddit.com"))
                     await new RedditDownloader(_downloadPath, job.Url, job, _redditCookie, _logger, _env).Download(token);
+                else if (job.Url.Contains("coomerfans.com"))
+                    await new CoomerFansDownloader(_downloadPath, job.Url, job, _coomerSession, _logger, _env).Download(token);
                 else
                     await new UniversalDownloader(_downloadPath, job.Url, job).Download(token);
 
@@ -738,7 +740,7 @@ namespace Siphon.Services
                         if (trimmed.StartsWith("MANGAVIEW_COOKIE=")) _mangaViewCookie = trimmed.Substring(17).Trim();
                         if (trimmed.StartsWith("HENTAI_DUDE_AGENT=")) _HentaiDudeAgent = trimmed.Substring(18).Trim();
                         if (trimmed.StartsWith("RULE34_USER_ID=")) _rule34UserID = trimmed.Substring(15).Trim();
-                        if (trimmed.StartsWith("RULE34_API_KEY=")) _rule34UserID = trimmed.Substring(15).Trim();
+                        if (trimmed.StartsWith("RULE34_API_KEY=")) _rule34APIKey = trimmed.Substring(15).Trim();
                         if (trimmed.StartsWith("REDDIT_COOKIE=")) _redditCookie = trimmed.Substring(14).Trim();
                     }
                 }

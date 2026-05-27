@@ -21,6 +21,7 @@ namespace Siphon.Pages
         private readonly ILogger<ExternalIntegrationsModel> _logger;
         private readonly ILogger<KemonoAPI> _kemonoLogger;
         private readonly ILogger<CoomerAPI> _coomerLogger;
+        private readonly ILogger<CoomerFansAPI> _coomerFansLogger;
         private readonly ILogger<Rule34API> _rule34Logger;
         private readonly ILogger<RedditAPI> _redditLogger;
         private readonly DownloadManager _downloadManager;
@@ -52,6 +53,7 @@ namespace Siphon.Pages
          ILogger<ExternalIntegrationsModel> logger,
          ILogger<KemonoAPI> kemonoLogger,
          ILogger<CoomerAPI> coomerLogger,
+         ILogger<CoomerFansAPI> coomerFansLogger,
          ILogger<Rule34API> rule34Logger,
          ILogger<RedditAPI> redditLogger,
          DownloadManager downloadManager,
@@ -63,6 +65,7 @@ namespace Siphon.Pages
             _logger = logger;
             _kemonoLogger = kemonoLogger;
             _coomerLogger = coomerLogger;
+            _coomerFansLogger = coomerFansLogger;
             _rule34Logger = rule34Logger;
             _redditLogger = redditLogger;
             _downloadManager = downloadManager;
@@ -425,8 +428,8 @@ namespace Siphon.Pages
                 if (!string.IsNullOrWhiteSpace(SearchUser))
                 {
                     filteredCreators = filteredCreators.Where(c =>
-                     (c.Name != null && c.Name.Contains(SearchUser, StringComparison.OrdinalIgnoreCase)) ||
-                     (c.Id != null && c.Id.Contains(SearchUser, StringComparison.OrdinalIgnoreCase)));
+                   (c.Name != null && c.Name.Contains(SearchUser, StringComparison.OrdinalIgnoreCase)) ||
+                   (c.Id != null && c.Id.Contains(SearchUser, StringComparison.OrdinalIgnoreCase)));
                 }
 
                 filteredCreators = ArtistSortMode switch
@@ -764,7 +767,7 @@ namespace Siphon.Pages
                     {
                         EnforceCacheLimit(previewDir, 50);
 
-                        string domain = videoUrl.Contains("kemono") ? "kemono.cr" : videoUrl.Contains("coomer") ? "coomer.st" : videoUrl.Contains("rule34") ? "rule34.xxx" : "reddit.com";
+                        string domain = videoUrl.Contains("kemono") ? "kemono.cr" : videoUrl.Contains("coomerfans") ? "coomerfans.com" : videoUrl.Contains("coomer") ? "coomer.st" : videoUrl.Contains("rule34") ? "rule34.xxx" : "reddit.com";
                         string cookie = videoUrl.Contains("kemono") ? _kemonoSession : videoUrl.Contains("coomer") ? _coomerSession : videoUrl.Contains("reddit.com") ? _redditCookie : "";
 
                         string headers = $"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36\r\n";
@@ -918,12 +921,12 @@ namespace Siphon.Pages
                 };
 
                 var viewContext = new ViewContext(
-                 actionContext,
-                 viewResult.View,
-                 viewDictionary,
-                 new TempDataDictionary(actionContext.HttpContext, _tempDataProvider),
-                 sw,
-                 new HtmlHelperOptions()
+                   actionContext,
+                   viewResult.View,
+                   viewDictionary,
+                   new TempDataDictionary(actionContext.HttpContext, _tempDataProvider),
+                   sw,
+                   new HtmlHelperOptions()
                 );
 
                 await viewResult.View.RenderAsync(viewContext);
@@ -964,7 +967,7 @@ namespace Siphon.Pages
                     }
                     else
                     {
-                        string domain = videoUrl.Contains("kemono") ? "kemono.cr" : videoUrl.Contains("coomer") ? "coomer.st" : "rule34.xxx";
+                        string domain = videoUrl.Contains("kemono") ? "kemono.cr" : videoUrl.Contains("coomerfans") ? "coomerfans.com" : videoUrl.Contains("coomer") ? "coomer.st" : "rule34.xxx";
                         string cookie = videoUrl.Contains("kemono") ? _kemonoSession : videoUrl.Contains("coomer") ? _coomerSession : "";
                         string headers = videoUrl.Contains("rule34")
                          ? "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36\r\nReferer: https://rule34.xxx/\r\n"
@@ -999,6 +1002,12 @@ namespace Siphon.Pages
                 {
                     var kemonoApi = new KemonoAPI(_kemonoLogger, _kemonoSession);
                     var results = await kemonoApi.FetchPostsAsync(ServiceType, user, offset);
+                    return ConvertToExternalPosts(results);
+                }
+                else if (site.Contains("coomerfans"))
+                {
+                    var coomerFansApi = new CoomerFansAPI(_coomerFansLogger);
+                    var results = await coomerFansApi.FetchPostsAsync(ServiceType, user, offset);
                     return ConvertToExternalPosts(results);
                 }
                 else if (site.Contains("coomer"))
@@ -1042,6 +1051,12 @@ namespace Siphon.Pages
                     var results = await kemonoApi.FetchCreatorsAsync();
                     return ConvertToExternalCreators(results, "kemono.cr");
                 }
+                else if (site.Contains("coomerfans"))
+                {
+                    var coomerFansApi = new CoomerFansAPI(_coomerFansLogger);
+                    var results = await coomerFansApi.FetchCreatorsAsync();
+                    return ConvertToExternalCreators(results, "coomerfans.com");
+                }
                 else if (site.Contains("coomer"))
                 {
                     var coomerApi = new CoomerAPI(_coomerLogger, _coomerSession);
@@ -1066,6 +1081,24 @@ namespace Siphon.Pages
         }
 
         private List<ExternalPost> ConvertToExternalPosts(List<KemonoAPI.PostResult> results)
+        {
+            return results.Select(r => new ExternalPost
+            {
+                Id = r.Id,
+                Title = r.Title,
+                User = r.User,
+                Service = r.Service,
+                ThumbnailUrl = r.ThumbnailUrl,
+                FirstVideoUrl = r.FirstVideoUrl,
+                OriginalUrl = r.OriginalUrl,
+                AttachmentCount = r.AttachmentCount,
+                HasVideo = r.HasVideo,
+                Published = r.Published,
+                VideoDuration = 0
+            }).ToList();
+        }
+
+        private List<ExternalPost> ConvertToExternalPosts(List<CoomerFansAPI.PostResult> results)
         {
             return results.Select(r => new ExternalPost
             {
@@ -1153,6 +1186,21 @@ namespace Siphon.Pages
             }).ToList();
         }
 
+        private List<ExternalCreator> ConvertToExternalCreators(List<CoomerFansAPI.CreatorResult> results, string domain)
+        {
+            return results.Select(r => new ExternalCreator
+            {
+                Id = r.Id,
+                Name = r.Name,
+                Service = r.Service,
+                ProfileIconUrl = r.ProfileIconUrl,
+                Updated = r.Updated,
+                Indexed = r.Indexed,
+                Favorited = r.Favorited,
+                OriginalUrl = $"https://{domain}/u/{r.Service}/{r.Id}/{r.Name}"
+            }).ToList();
+        }
+
         private List<ExternalCreator> ConvertToExternalCreators(List<CoomerAPI.CreatorResult> results, string domain)
         {
             return results.Select(r => new ExternalCreator
@@ -1190,7 +1238,7 @@ namespace Siphon.Pages
 
             try
             {
-                string domain = url.Contains("kemono") ? "kemono.cr" : url.Contains("coomer") ? "coomer.st" : "rule34.xxx";
+                string domain = url.Contains("kemono") ? "kemono.cr" : url.Contains("coomerfans") ? "coomerfans.com" : url.Contains("coomer") ? "coomer.st" : "rule34.xxx";
                 string cookie = url.Contains("kemono") ? _kemonoSession : url.Contains("coomer") ? _coomerSession : "";
                 string headers = url.Contains("rule34")
                  ? "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36\r\nReferer: https://rule34.xxx/\r\n"
@@ -1276,7 +1324,7 @@ namespace Siphon.Pages
             {
                 if (System.IO.File.Exists(filePath)) return File(System.IO.File.OpenRead(filePath), "image/jpeg");
 
-                string domain = videoUrl.Contains("kemono") ? "kemono.cr" : videoUrl.Contains("coomer") ? "coomer.st" : videoUrl.Contains("rule34") ? "rule34.xxx" : "reddit.com";
+                string domain = videoUrl.Contains("kemono") ? "kemono.cr" : videoUrl.Contains("coomerfans") ? "coomerfans.com" : videoUrl.Contains("coomer") ? "coomer.st" : videoUrl.Contains("rule34") ? "rule34.xxx" : "reddit.com";
                 string cookie = videoUrl.Contains("kemono") ? _kemonoSession : videoUrl.Contains("coomer") ? _coomerSession : videoUrl.Contains("reddit.com") ? _redditCookie : "";
 
                 string headers = $"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36\r\n";
@@ -1409,7 +1457,7 @@ namespace Siphon.Pages
                     $"PHPSESSID={_phpssessid}",
                     $"EPRNS={_eprns}",
                     $"COOMER_SESSION={_coomerSession}",
-                    $"KEMONO_SESSION={_kemonoLogger}",
+                    $"KEMONO_SESSION={_kemonoSession}", // Fixed typo here (was _kemonoLogger in original code)
                     $"THREADS={DOWNLOADERThreads}",
                     $"CF_CLEARANCE={_cfClearence}",
                     $"MANGAVIEW_COOKIE={_mangaViewCookie}",
