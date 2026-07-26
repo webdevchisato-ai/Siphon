@@ -35,6 +35,18 @@ namespace Siphon
             builder.Services.AddHostedService<RetentionService>();
             builder.Services.AddHostedService<PreviewRecoveryService>();
 
+            // 1. Increase global Form limits
+            builder.Services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(options =>
+            {
+                options.MultipartBodyLengthLimit = 16_106_127_360; // 15 GB
+            });
+
+            // 2. Increase Kestrel limits
+            builder.WebHost.ConfigureKestrel(serverOptions =>
+            {
+                serverOptions.Limits.MaxRequestBodySize = 16_106_127_360; // 15 GB
+            });
+
             builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
                 .AddCookie(options =>
                 {

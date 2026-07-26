@@ -6,7 +6,13 @@ namespace Siphon.Services.LegacyDownloaders.Video
     {
         private string _path, _downloaderSite, _url;
         private DownloadJob _job;
-        private TaskCompletionSource<string> _signal;
+
+        private sealed class VideoCandidate
+        {
+            public string Href { get; set; }
+            public string Text { get; set; }
+            public int Quality { get; set; }
+        }
 
         public PornHubDownloader(string p, string s, string u, DownloadJob job)
         {
@@ -16,18 +22,18 @@ namespace Siphon.Services.LegacyDownloaders.Video
         public async Task Download(CancellationToken token)
         {
             int maxRetries = 5;
+
             for (int attempt = 1; attempt <= maxRetries; attempt++)
             {
                 token.ThrowIfCancellationRequested();
 
-                _signal = new TaskCompletionSource<string>();
                 string name = "Identifying...";
                 string fullPath = null;
                 IBrowser browser = null;
 
                 try
                 {
-                    _job.Status = $"Initializing Legacy Scraper (Try {attempt})...";
+                    _job.Status = $"Initializing Downix Scraper (Try {attempt})...";
                     await new BrowserFetcher().DownloadAsync();
 
                     browser = await Puppeteer.LaunchAsync(new LaunchOptions
@@ -37,56 +43,120 @@ namespace Siphon.Services.LegacyDownloaders.Video
                     });
 
                     var page = await browser.NewPageAsync();
-                    await page.SetRequestInterceptionAsync(true);
-                    page.Request += async (s, e) => {
-                        if (e.Request.Url.Contains(".mp4") && !_signal.Task.IsCompleted)
-                        {
-                            _signal.TrySetResult(e.Request.Url);
-                            await e.Request.AbortAsync();
-                        }
-                        else try { await e.Request.ContinueAsync(); } catch { }
-                    };
 
-                    await page.GoToAsync(_downloaderSite, new NavigationOptions { WaitUntil = new[] { WaitUntilNavigation.DOMContentLoaded } }).WaitAsync(token);
+                    await page.GoToAsync(_downloaderSite, new NavigationOptions
+                    {
+                        WaitUntil = new[] { WaitUntilNavigation.DOMContentLoaded }
+                    }).WaitAsync(token);
 
-                    await page.WaitForSelectorAsync("input[type='text']").WaitAsync(token);
-                    await page.TypeAsync("input[type='text']", _url);
-                    await page.Keyboard.PressAsync("Enter");
+                    await page.WaitForSelectorAsync("[data-url-input], input[type='url'], input[type='text']")
+                        .WaitAsync(token);
 
-                    await page.WaitForSelectorAsync(".download-buttons button", new WaitForSelectorOptions { Timeout = 20000 }).WaitAsync(token);
-                    await Task.Delay(1000, token);
+                    await page.EvaluateFunctionAsync(@"(url) => {
+                        const input = document.querySelector('[data-url-input], input[type=""url""], input[type=""text""]');
+                        input.value = url;
+                        input.dispatchEvent(new Event('input', { bubbles: true }));
+                        input.dispatchEvent(new Event('change', { bubbles: true }));
+                    }", _url);
 
-                    var tEl = await page.QuerySelectorAsync("#video-title");
+                    await page.WaitForSelectorAsync("[data-start-button]")
+                        .WaitAsync(token);
+
+                    _job.Status = "Starting Downix extraction...";
+                    await page.ClickAsync("[data-start-button]");
+
+                    _job.Status = "Waiting for Downix download links...";
+
+                    await page.WaitForFunctionAsync(@"() => {
+                        const links = document.querySelectorAll('[data-videos] a.video-link[href], .video-list a.video-link[href]');
+                        const status = document.querySelector('[data-status]')?.innerText || '';
+                        const notice = document.querySelector('[data-notice]')?.innerText || '';
+                        const turnstile = document.querySelector('.cf-turnstile, [data-turnstile-widget]');
+
+                        return links.length > 0
+                            || /failed|error|unsupported|verification|verify|try again/i.test(status + ' ' + notice)
+                            || (turnstile && !document.querySelector('[name=""cf-turnstile-response""]')?.value);
+                    }", new WaitForFunctionOptions
+                    {
+                        Timeout = 90000
+                    }).WaitAsync(token);
+
+                    var pageState = await page.EvaluateFunctionAsync<DownixPageState>(@"() => {
+                        const links = Array.from(document.querySelectorAll('[data-videos] a.video-link[href], .video-list a.video-link[href]'));
+
+                        return {
+                            LinkCount: links.length,
+                            Status: document.querySelector('[data-status]')?.innerText || '',
+                            Notice: document.querySelector('[data-notice]')?.innerText || '',
+                            HasTurnstile: !!document.querySelector('.cf-turnstile, [data-turnstile-widget]'),
+                            HasTurnstileToken: !!document.querySelector('[name=""cf-turnstile-response""]')?.value
+                        };
+                    }");
+
+                    var candidates = await page.EvaluateFunctionAsync<VideoCandidate[]>(@"() => {
+                        return Array.from(document.querySelectorAll('[data-videos] a.video-link[href], .video-list a.video-link[href]'))
+                            .map(a => {
+                                const text = a.innerText || '';
+                                const label = a.querySelector('.video-link-label strong')?.innerText || text;
+                                const match = label.match(/(\d+)\s*p/i) || text.match(/(\d+)\s*p/i);
+
+                                return {
+                                    Href: a.href,
+                                    Text: text,
+                                    Quality: match ? parseInt(match[1], 10) : 0
+                                };
+                            })
+                            .filter(x => x.Href);
+                    }");
+
+                    if (candidates == null || candidates.Length == 0)
+                    {
+                        if (pageState.HasTurnstile && !pageState.HasTurnstileToken)
+                            throw new Exception("Downix is waiting for Cloudflare verification, so no download links were rendered.");
+
+                        throw new Exception($"No Downix download links found. Status: {pageState.Status} Notice: {pageState.Notice}");
+                    }
+
+                    var best = candidates
+                        .OrderByDescending(x => x.Quality)
+                        .First();
+
+                    if (string.IsNullOrWhiteSpace(best.Href))
+                        throw new Exception("Best Downix download link had no URL.");
+
+                    var tEl = await page.QuerySelectorAsync("[data-title]");
                     if (tEl != null)
                     {
-                        name = SharedScraperLogic.SanitizeFileName(await page.EvaluateFunctionAsync<string>("e => e.innerText", tEl), _path);
+                        name = SharedScraperLogic.SanitizeFileName(
+                            await page.EvaluateFunctionAsync<string>("e => e.innerText", tEl),
+                            _path
+                        );
                     }
 
-                    var btns = await page.QuerySelectorAllAsync(".download-buttons button");
-                    IElementHandle best = null; int max = 0;
-                    foreach (var b in btns)
-                    {
-                        var t = await page.EvaluateFunctionAsync<string>("e => e.innerText", b);
-                        var parts = t.Split('p');
-                        if (parts.Length > 0 && int.TryParse(parts[0].Trim(), out int r)) { if (r > max) { max = r; best = b; } }
-                    }
-                    if (best == null) best = btns.Last();
+                    _job.Status = best.Quality > 0
+                        ? $"Found {best.Quality}p. Downloading..."
+                        : "Found best available download. Downloading...";
 
-                    _job.Status = $"Found {max}p. Sniffing video URL...";
-                    await page.EvaluateFunctionAsync("b => b.click()", best);
+                    string dlUrl = best.Href;
 
-                    var res = await Task.WhenAny(_signal.Task, Task.Delay(45000, token));
-                    if (res != _signal.Task) throw new Exception("Timeout waiting for video stream.");
-
-                    string dlUrl = await _signal.Task;
-                    await browser.CloseAsync(); browser = null;
+                    await browser.CloseAsync();
+                    browser = null;
 
                     token.ThrowIfCancellationRequested();
 
                     fullPath = Path.Combine(_path, $"{name}.mp4");
                     _job.FinalFilePath = fullPath;
 
-                    await SharedScraperLogic.DownloadWithProgressAsync(dlUrl, fullPath, _downloaderSite, name, attempt, _job, token);
+                    await SharedScraperLogic.DownloadWithProgressAsync(
+                        dlUrl,
+                        fullPath,
+                        _downloaderSite,
+                        name,
+                        attempt,
+                        _job,
+                        token
+                    );
+
                     return;
                 }
                 catch (OperationCanceledException)
@@ -101,10 +171,20 @@ namespace Siphon.Services.LegacyDownloaders.Video
                     if (!string.IsNullOrEmpty(fullPath) && File.Exists(fullPath)) try { File.Delete(fullPath); } catch { }
 
                     if (attempt == maxRetries) throw;
-                    _job.Status = $"Legacy Error: {ex.Message}. Retrying...";
+
+                    _job.Status = $"Downix Error: {ex.Message}. Retrying...";
                     await Task.Delay(2000, token);
                 }
             }
+        }
+
+        private sealed class DownixPageState
+        {
+            public int LinkCount { get; set; }
+            public string Status { get; set; }
+            public string Notice { get; set; }
+            public bool HasTurnstile { get; set; }
+            public bool HasTurnstileToken { get; set; }
         }
     }
 }

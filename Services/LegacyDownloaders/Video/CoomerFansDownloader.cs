@@ -66,7 +66,8 @@ namespace Siphon.Services.LegacyDownloaders.Video
                     }
 
                     _job.Status = "Loading page...";
-                    await page.GoToAsync(_url, new NavigationOptions { WaitUntil = new[] { WaitUntilNavigation.DOMContentLoaded } });
+                    // Use Networkidle2 to ensure any dynamically loaded media files appear in the DOM
+                    await page.GoToAsync(_url, new NavigationOptions { WaitUntil = new[] { WaitUntilNavigation.Networkidle2 } });
 
                     _job.Status = "Extracting metadata...";
 

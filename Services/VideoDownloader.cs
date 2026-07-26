@@ -65,7 +65,7 @@ namespace Siphon.Services
                 if (job.Url.Contains("eporner.com"))
                     await new EpornerDownloader(_downloadPath, job.Url, job, _phpSessId, _eprns).Download(token);
                 else if (job.Url.Contains("pornhub.com"))
-                    await new PornHubDownloader(_downloadPath, "https://pornhubfans.com", job.Url, job).Download(token);
+                    await new PornHubDownloader(_downloadPath, "https://downix.org/?utm_source=pornhubfans.com", job.Url, job).Download(token);
                 else if (job.Url.Contains("hanime.tv"))
                     await new HanimeDownloader(_downloadPath, job.Url, job, _logger).Download(token);
                 else if (job.Url.Contains("coomer.st"))
