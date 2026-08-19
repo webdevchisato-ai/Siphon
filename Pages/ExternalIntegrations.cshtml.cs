@@ -1,3 +1,4 @@
+// Pages/ExternalIntegrations.cshtml.cs
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.AspNetCore.Mvc.Rendering;
@@ -32,6 +33,15 @@ namespace Siphon.Pages
 
         private readonly string _configPath;
         private readonly string _redditRegistryPath;
+
+        // One "page" of results everywhere in this page model.
+        private const int PageSize = 50;
+
+        // Incremental artist crawl: how many site pages to pull each time the user
+        // runs off the end of the cached list, and how many of those top-ups we're
+        // willing to do inside a single request.
+        private const int ExtendBatchPages = 20;
+        private const int MaxExtendRounds = 3;
 
         [BindProperty] public string _kemonoSession { get; set; } = "";
         [BindProperty] public string _coomerSession { get; set; } = "";
@@ -82,6 +92,13 @@ namespace Siphon.Pages
 
         public List<ExternalPost> Posts { get; set; } = new();
         public List<ExternalCreator> Creators { get; set; } = new();
+
+        /// <summary>
+        /// Total page count reported by the source site for the current post lookup.
+        /// -1 when the site doesn't tell us. Used to build the page selector.
+        /// </summary>
+        public int TotalPagesHint { get; set; } = -1;
+        public bool TotalPagesExact { get; set; } = false;
 
         [BindProperty(SupportsGet = true)]
         public string ViewMode { get; set; } = "artists";
@@ -177,6 +194,25 @@ namespace Siphon.Pages
             public DateTime Indexed { get; set; }
             public int Favorited { get; set; }
             public string OriginalUrl { get; set; }
+
+            /// <summary>
+            /// Position the creator held in the source site's own listing. Used as a
+            /// sort tie-break so sites that don't expose favourites/dates (coomerfans)
+            /// still come back in a sensible, stable order instead of shuffled.
+            /// </summary>
+            public int SortIndex { get; set; } = 0;
+        }
+
+        /// <summary>
+        /// Bookmark for the incremental artist crawl. Stored in a sidecar file next to
+        /// the creators cache so the cache itself stays a plain JSON array (the lookup
+        /// services parse it directly).
+        /// </summary>
+        public class CreatorCrawlState
+        {
+            public string NextUrl { get; set; }
+            public int PagesCrawled { get; set; }
+            public DateTime FirstCrawled { get; set; }
         }
 
         public class SubredditEntry
@@ -355,6 +391,25 @@ namespace Siphon.Pages
                 }
             }
 
+            // Shared helper so the artists and posts branches emit an identical shape.
+            async Task SendPaginationMeta(int currentOffset, int totalItems, int totalPages, bool hasMore, bool approximate)
+            {
+                int currentPage = (currentOffset / PageSize) + 1;
+
+                await SendEvent("metaOffset", JsonSerializer.Serialize(new
+                {
+                    nextOffset = currentOffset + PageSize,
+                    prevOffset = Math.Max(0, currentOffset - PageSize),
+                    currentOffset,
+                    pageSize = PageSize,
+                    currentPage,
+                    totalPages,
+                    totalItems,
+                    hasMore,
+                    approximate
+                }));
+            }
+
             TimeOutHeader = "";
             TimeOutMessage = "";
             foundFilesMessage = "";
@@ -365,11 +420,18 @@ namespace Siphon.Pages
             // --- ARTISTS LOOKUP MODE ---
             if (ViewMode == "artists")
             {
-                string cacheFileName = $"Feed_{Site}_Creators.json";
-                string cachePath = Path.Combine(cacheFolder, cacheFileName);
-                List<ExternalCreator> rawCreators = null;
+                string cachePath = Path.Combine(cacheFolder, $"Feed_{Site}_Creators.json");
+                string statePath = Path.Combine(cacheFolder, $"Feed_{Site}_Creators.state.json");
 
-                if (System.IO.File.Exists(cachePath) && System.IO.File.GetLastWriteTime(cachePath) > DateTime.Now.AddDays(-1))
+                List<ExternalCreator> rawCreators = null;
+                var crawlState = LoadCrawlState(statePath);
+
+                // The cache grows as you browse, so its mtime keeps moving. Age the cache
+                // off the FIRST crawl instead, falling back to mtime for pre-state files.
+                bool cacheFresh = System.IO.File.Exists(cachePath) &&
+                    (crawlState?.FirstCrawled ?? System.IO.File.GetLastWriteTime(cachePath)) > DateTime.Now.AddDays(-1);
+
+                if (cacheFresh)
                 {
                     try
                     {
@@ -402,11 +464,21 @@ namespace Siphon.Pages
                     }
                     else
                     {
-                        rawCreators = await fetchTask;
+                        var fetched = await fetchTask;
+                        rawCreators = fetched.creators;
+
                         if (rawCreators != null && rawCreators.Count > 0)
                         {
+                            crawlState = new CreatorCrawlState
+                            {
+                                NextUrl = fetched.nextUrl,
+                                PagesCrawled = fetched.pagesCrawled,
+                                FirstCrawled = DateTime.Now
+                            };
+
                             string json = JsonSerializer.Serialize(rawCreators, new JsonSerializerOptions { WriteIndented = true });
                             await System.IO.File.WriteAllTextAsync(cachePath, json, clientDisconnectedToken);
+                            await SaveCrawlStateAsync(statePath, crawlState, clientDisconnectedToken);
                         }
                         else
                         {
@@ -418,38 +490,202 @@ namespace Siphon.Pages
 
                 if (rawCreators == null) rawCreators = new List<ExternalCreator>();
 
-                var filteredCreators = rawCreators.AsEnumerable();
-
-                if (ServiceType != "all")
+                // Cache files written before SortIndex existed deserialise as all-zero –
+                // rebuild the ranking from the stored order so sorting stays stable.
+                if (rawCreators.Count > 0 && rawCreators.All(c => c.SortIndex == 0))
                 {
-                    filteredCreators = filteredCreators.Where(c => string.Equals(c.Service, ServiceType, StringComparison.OrdinalIgnoreCase));
+                    for (int i = 0; i < rawCreators.Count; i++) rawCreators[i].SortIndex = i;
                 }
+
+                // --- LIVE SITE SEARCH -------------------------------------------------
+                // The cache only covers however far we've crawled, so a name that isn't in
+                // it (e.g. "ahriuwu") would look like "No Artists Found". Ask the site
+                // directly and merge anything it returns in ahead of the cache.
+                bool liveSearchMerged = false;
 
                 if (!string.IsNullOrWhiteSpace(SearchUser))
                 {
-                    filteredCreators = filteredCreators.Where(c =>
-                   (c.Name != null && c.Name.Contains(SearchUser, StringComparison.OrdinalIgnoreCase)) ||
-                   (c.Id != null && c.Id.Contains(SearchUser, StringComparison.OrdinalIgnoreCase)));
+                    await SendEvent("status", $"Searching {Site} directly for \"{SearchUser}\"...");
+
+                    var liveTask = SearchCreatorsFromApi(Site, SearchUser);
+                    var completedLive = await Task.WhenAny(liveTask, Task.Delay(TimeSpan.FromSeconds(60), clientDisconnectedToken));
+
+                    if (completedLive == liveTask)
+                    {
+                        var live = await liveTask;
+                        if (live.Count > 0)
+                        {
+                            var known = new HashSet<string>(
+                                rawCreators.Select(c => $"{c.Service}/{c.Id}"), StringComparer.OrdinalIgnoreCase);
+
+                            int rank = 0;
+                            var merged = new List<ExternalCreator>();
+
+                            foreach (var c in live)
+                            {
+                                // Negative rank keeps live hits at the top of the tie-break.
+                                c.SortIndex = int.MinValue + (rank++);
+                                if (known.Add($"{c.Service}/{c.Id}")) merged.Add(c);
+                            }
+
+                            if (merged.Count > 0)
+                            {
+                                rawCreators.InsertRange(0, merged);
+                                liveSearchMerged = true;
+                                _logger.LogInformation($"Live search added {merged.Count} creator(s) not present in the cache.");
+                            }
+
+                            await SendEvent("status", $"Site search returned {live.Count} match(es).");
+                        }
+                    }
+                    else
+                    {
+                        _logger.LogWarning("Live creator search timed out – falling back to cache only.");
+                    }
                 }
 
-                filteredCreators = ArtistSortMode switch
+                // ThenBy(SortIndex) keeps the source site's ordering for sites that don't
+                // expose favourites or dates (coomerfans reports 0 / DateTime.MinValue).
+                List<ExternalCreator> BuildView(List<ExternalCreator> source)
                 {
-                    "popularity" => filteredCreators.OrderByDescending(c => c.Favorited),
-                    "indexed" => filteredCreators.OrderByDescending(c => c.Indexed),
-                    "alphabetical" => filteredCreators.OrderBy(c => c.Name),
-                    "service" => filteredCreators.OrderBy(c => c.Service).ThenBy(c => c.Name),
-                    _ => filteredCreators.OrderByDescending(c => c.Updated)
-                };
+                    var view = source.AsEnumerable();
 
-                Creators = filteredCreators.Skip(Offset).Take(50).ToList();
+                    if (ServiceType != "all")
+                    {
+                        view = view.Where(c => string.Equals(c.Service, ServiceType, StringComparison.OrdinalIgnoreCase));
+                    }
 
-                int nextOffset = Offset + 50;
-                await SendEvent("metaOffset", JsonSerializer.Serialize(new { nextOffset = nextOffset }));
+                    if (!string.IsNullOrWhiteSpace(SearchUser))
+                    {
+                        string needle = SearchUser.Trim();
+
+                        view = view.Where(c =>
+                            (c.Name != null && c.Name.Contains(needle, StringComparison.OrdinalIgnoreCase)) ||
+                            (c.Id != null && c.Id.Contains(needle, StringComparison.OrdinalIgnoreCase)) ||
+                            (c.OriginalUrl != null && c.OriginalUrl.Contains(needle, StringComparison.OrdinalIgnoreCase)));
+                    }
+
+                    view = ArtistSortMode switch
+                    {
+                        "popularity" => view.OrderByDescending(c => c.Favorited).ThenBy(c => c.SortIndex),
+                        "indexed" => view.OrderByDescending(c => c.Indexed).ThenBy(c => c.SortIndex),
+                        "alphabetical" => view.OrderBy(c => c.Name),
+                        "service" => view.OrderBy(c => c.Service).ThenBy(c => c.Name),
+                        _ => view.OrderByDescending(c => c.Updated).ThenBy(c => c.SortIndex)
+                    };
+
+                    return view.ToList();
+                }
+
+                var orderedCreators = BuildView(rawCreators);
+
+                // --- INCREMENTAL CRAWL ------------------------------------------------
+                // We only ever cached the first N site pages. If the user has paged to the
+                // end of what we hold, go grab the next chunk and append it. Skipped while
+                // a name filter is active – live search already covers that case, and
+                // crawling blindly hoping to stumble on a name would be slow and futile.
+                bool canExtend = SupportsIncrementalCrawl(Site) &&
+                                 !liveSearchMerged &&
+                                 string.IsNullOrWhiteSpace(SearchUser) &&
+                                 crawlState != null;
+
+                int extendRounds = 0;
+                bool cacheDirty = false;
+
+                while (canExtend &&
+                       extendRounds < MaxExtendRounds &&
+                       !string.IsNullOrWhiteSpace(crawlState.NextUrl) &&
+                       Offset + PageSize >= orderedCreators.Count &&
+                       !clientDisconnectedToken.IsCancellationRequested)
+                {
+                    extendRounds++;
+
+                    await SendEvent("status",
+                        $"Reached the end of the cached artists – fetching {ExtendBatchPages} more pages from {Site}...");
+
+                    var batch = await CrawlMoreCreatorsFromApi(Site, crawlState.NextUrl, ExtendBatchPages);
+
+                    crawlState.NextUrl = batch.nextUrl;
+                    crawlState.PagesCrawled += batch.pagesCrawled;
+
+                    var seenKeys = new HashSet<string>(
+                        rawCreators.Select(c => $"{c.Service}/{c.Id}"), StringComparer.OrdinalIgnoreCase);
+
+                    int rank = rawCreators.Count;
+                    int addedCount = 0;
+
+                    foreach (var creator in batch.creators)
+                    {
+                        if (!seenKeys.Add($"{creator.Service}/{creator.Id}")) continue;
+                        creator.SortIndex = rank++;
+                        rawCreators.Add(creator);
+                        addedCount++;
+                    }
+
+                    _logger.LogInformation(
+                        $"Artist crawl extended: +{addedCount} new across {batch.pagesCrawled} pages " +
+                        $"(cache now {rawCreators.Count}, more available: {!string.IsNullOrWhiteSpace(crawlState.NextUrl)}).");
+
+                    if (addedCount > 0)
+                    {
+                        cacheDirty = true;
+                        orderedCreators = BuildView(rawCreators);
+                    }
+
+                    // Nothing new and nowhere left to go – stop hammering the site.
+                    if (addedCount == 0 && batch.pagesCrawled == 0) break;
+                }
+
+                if (cacheDirty && !clientDisconnectedToken.IsCancellationRequested)
+                {
+                    try
+                    {
+                        string json = JsonSerializer.Serialize(rawCreators, new JsonSerializerOptions { WriteIndented = true });
+                        await System.IO.File.WriteAllTextAsync(cachePath, json, clientDisconnectedToken);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning($"Failed to write extended creators cache: {ex.Message}");
+                    }
+                }
+
+                if (extendRounds > 0 && !clientDisconnectedToken.IsCancellationRequested)
+                {
+                    await SaveCrawlStateAsync(statePath, crawlState, clientDisconnectedToken);
+                }
+
+                int creatorTotal = orderedCreators.Count;
+                int creatorPages = creatorTotal > 0 ? (int)Math.Ceiling(creatorTotal / (double)PageSize) : 0;
+
+                // Clamp instead of rendering an empty grid – this is what made "Load More"
+                // look like it wiped the filters.
+                if (Offset > 0 && Offset >= creatorTotal)
+                {
+                    Offset = Math.Max(0, (creatorPages - 1) * PageSize);
+                    await SendEvent("info", "Jumped to the last available page of results.");
+                }
+
+                Creators = orderedCreators.Skip(Offset).Take(PageSize).ToList();
+
+                // More pages exist if the cache holds them OR the site still has pages we
+                // haven't crawled yet – hence hasMore stays true while NextUrl is set.
+                bool moreOnSite = SupportsIncrementalCrawl(Site) &&
+                                  string.IsNullOrWhiteSpace(SearchUser) &&
+                                  crawlState != null &&
+                                  !string.IsNullOrWhiteSpace(crawlState.NextUrl);
+
+                await SendPaginationMeta(
+                    Offset,
+                    creatorTotal,
+                    creatorPages,
+                    Offset + PageSize < creatorTotal || moreOnSite,
+                    moreOnSite);
+
                 await SendEvent("status", "Rendering results...");
 
                 string htmlContent = await RenderPartialToStringAsync("_PostGrid", this);
                 await SendEvent("htmlGrid", htmlContent);
-                await SendEvent("complete", "Loaded successfully.");
+                await SendEvent("complete", $"Loaded {Creators.Count} of {creatorTotal} artists.");
                 return new EmptyResult();
             }
 
@@ -462,6 +698,10 @@ namespace Siphon.Pages
             {
                 string scope = string.IsNullOrWhiteSpace(SearchUser) ? "Global" : $"User_{SearchUser}";
                 if (ServiceType != "all") scope += $"_{ServiceType}";
+
+                // SearchUser can now be a URL or contain slashes – keep the filename legal.
+                foreach (char bad in Path.GetInvalidFileNameChars()) scope = scope.Replace(bad, '_');
+                scope = scope.Replace('/', '_').Replace(':', '_');
 
                 string cacheFileName = $"Feed_{Site}_{scope}_Offset{Offset}.json";
                 string cachePath = Path.Combine(cacheFolder, cacheFileName);
@@ -521,7 +761,12 @@ namespace Siphon.Pages
                             {
                                 IsSearchTimeout = true;
                                 timeOutType = TimeOutType.NotFound;
-                                await SendEvent("warning", "User not found. Please check the ID and Service.");
+
+                                string hint = Site.Contains("coomerfans")
+                                    ? "User not found. Paste the profile URL (https://coomerfans.com/u/onlyfans/365976/hannahrosse) or enter \"id/username\"."
+                                    : "User not found. Please check the ID and Service.";
+
+                                await SendEvent("warning", hint);
                                 return new EmptyResult();
                             }
                             else if (rawPosts[0].Id != null && rawPosts[0].Id.Contains("End Of Posts"))
@@ -665,8 +910,14 @@ namespace Siphon.Pages
 
             if (clientDisconnectedToken.IsCancellationRequested) return new EmptyResult();
 
-            int correctNextOffset = Offset + 50;
-            await SendEvent("metaOffset", JsonSerializer.Serialize(new { nextOffset = correctNextOffset }));
+            int postCurrentPage = (Offset / PageSize) + 1;
+            int postTotalPages = TotalPagesHint > 0 ? TotalPagesHint : -1;
+            bool postHasMore = postTotalPages > 0
+                ? postCurrentPage < postTotalPages
+                : (Posts != null && Posts.Count > 0);
+
+            await SendPaginationMeta(Offset, -1, postTotalPages, postHasMore, !TotalPagesExact);
+
             await SendEvent("status", "Rendering results...");
 
             string html = await RenderPartialToStringAsync("_PostGrid", this);
@@ -692,6 +943,40 @@ namespace Siphon.Pages
             }
 
             return new EmptyResult();
+        }
+
+        // --- Incremental artist crawl helpers ---
+
+        private static bool SupportsIncrementalCrawl(string site) => site != null && site.Contains("coomerfans");
+
+        private CreatorCrawlState LoadCrawlState(string path)
+        {
+            try
+            {
+                if (!System.IO.File.Exists(path)) return null;
+                string json = System.IO.File.ReadAllText(path);
+                return JsonSerializer.Deserialize<CreatorCrawlState>(json);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning($"Failed to read creator crawl state: {ex.Message}");
+                return null;
+            }
+        }
+
+        private async Task SaveCrawlStateAsync(string path, CreatorCrawlState state, CancellationToken token)
+        {
+            if (state == null) return;
+
+            try
+            {
+                string json = JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true });
+                await System.IO.File.WriteAllTextAsync(path, json, token);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning($"Failed to write creator crawl state: {ex.Message}");
+            }
         }
 
         private async Task WaitUntilMemorySafeAsync(CancellationToken cancellationToken)
@@ -998,34 +1283,50 @@ namespace Siphon.Pages
         {
             try
             {
+                TotalPagesHint = -1;
+                TotalPagesExact = false;
+
                 if (site.Contains("kemono"))
                 {
                     var kemonoApi = new KemonoAPI(_kemonoLogger, _kemonoSession);
                     var results = await kemonoApi.FetchPostsAsync(ServiceType, user, offset);
+                    TotalPagesHint = kemonoApi.LastKnownPageCount;
+                    TotalPagesExact = kemonoApi.LastPageCountIsExact;
                     return ConvertToExternalPosts(results);
                 }
                 else if (site.Contains("coomerfans"))
                 {
                     var coomerFansApi = new CoomerFansAPI(_coomerFansLogger);
                     var results = await coomerFansApi.FetchPostsAsync(ServiceType, user, offset);
+
+                    // The creator page tells us how many pages exist – feed that to the UI.
+                    TotalPagesHint = coomerFansApi.LastKnownPageCount;
+                    TotalPagesExact = false;
+
                     return ConvertToExternalPosts(results);
                 }
                 else if (site.Contains("coomer"))
                 {
                     var coomerApi = new CoomerAPI(_coomerLogger, _coomerSession);
                     var results = await coomerApi.FetchPostsAsync(ServiceType, user, offset);
+                    TotalPagesHint = coomerApi.LastKnownPageCount;
+                    TotalPagesExact = coomerApi.LastPageCountIsExact;
                     return ConvertToExternalPosts(results);
                 }
                 else if (site.Contains("rule34"))
                 {
                     var rule34Api = new Rule34API(_rule34Logger, _rule34UserId, _rule34ApiKey);
                     var results = await rule34Api.FetchPostsAsync(user, offset);
+                    TotalPagesHint = rule34Api.LastKnownPageCount;
+                    TotalPagesExact = rule34Api.LastPageCountIsExact;
                     return ConvertToExternalPosts(results);
                 }
                 else if (site.Contains("reddit.com"))
                 {
                     var redditApi = new RedditAPI(_redditLogger, _redditCookie);
                     var results = await redditApi.FetchPostsAsync(user, offset);
+                    TotalPagesHint = redditApi.LastKnownPageCount;
+                    TotalPagesExact = redditApi.LastPageCountIsExact;
                     return ConvertToExternalPosts(results);
                 }
                 else
@@ -1041,7 +1342,11 @@ namespace Siphon.Pages
             }
         }
 
-        private async Task<List<ExternalCreator>> FetchCreatorsFromApi(string site)
+        /// <summary>
+        /// First crawl of a site's creator listing. Returns the resume bookmark so the
+        /// caller can top the cache up later instead of indexing everything now.
+        /// </summary>
+        private async Task<(List<ExternalCreator> creators, string nextUrl, int pagesCrawled)> FetchCreatorsFromApi(string site)
         {
             try
             {
@@ -1049,33 +1354,82 @@ namespace Siphon.Pages
                 {
                     var kemonoApi = new KemonoAPI(_kemonoLogger, _kemonoSession);
                     var results = await kemonoApi.FetchCreatorsAsync();
-                    return ConvertToExternalCreators(results, "kemono.cr");
+                    return (ConvertToExternalCreators(results, "kemono.cr"), null, 0);
                 }
                 else if (site.Contains("coomerfans"))
                 {
                     var coomerFansApi = new CoomerFansAPI(_coomerFansLogger);
-                    var results = await coomerFansApi.FetchCreatorsAsync();
-                    return ConvertToExternalCreators(results, "coomerfans.com");
+                    var crawl = await coomerFansApi.CrawlCreatorsAsync();
+                    return (ConvertToExternalCreators(crawl.Creators, "coomerfans.com"), crawl.NextUrl, crawl.PagesCrawled);
                 }
                 else if (site.Contains("coomer"))
                 {
                     var coomerApi = new CoomerAPI(_coomerLogger, _coomerSession);
                     var results = await coomerApi.FetchCreatorsAsync();
-                    return ConvertToExternalCreators(results, "coomer.st");
+                    return (ConvertToExternalCreators(results, "coomer.st"), null, 0);
                 }
                 else if (site.Contains("rule34") || site.Contains("reddit.com"))
                 {
-                    return new List<ExternalCreator>();
+                    return (new List<ExternalCreator>(), null, 0);
                 }
                 else
                 {
                     _logger.LogWarning($"Unknown site: {site}");
-                    return new List<ExternalCreator>();
+                    return (new List<ExternalCreator>(), null, 0);
                 }
             }
             catch (Exception ex)
             {
                 _logger.LogError($"Error fetching creators from API: {ex.Message}");
+                return (new List<ExternalCreator>(), null, 0);
+            }
+        }
+
+        /// <summary>
+        /// Continues a previous crawl from its bookmark. Only coomerfans supports this.
+        /// </summary>
+        private async Task<(List<ExternalCreator> creators, string nextUrl, int pagesCrawled)> CrawlMoreCreatorsFromApi(
+            string site, string resumeUrl, int maxPages)
+        {
+            try
+            {
+                if (site.Contains("coomerfans"))
+                {
+                    var coomerFansApi = new CoomerFansAPI(_coomerFansLogger);
+                    var crawl = await coomerFansApi.CrawlCreatorsAsync(resumeUrl, maxPages);
+                    return (ConvertToExternalCreators(crawl.Creators, "coomerfans.com"), crawl.NextUrl, crawl.PagesCrawled);
+                }
+
+                return (new List<ExternalCreator>(), null, 0);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError($"Error extending creator crawl: {ex.Message}");
+                return (new List<ExternalCreator>(), resumeUrl, 0);
+            }
+        }
+
+        /// <summary>
+        /// Live text search against the source site, for names that aren't in the
+        /// locally cached creator listing. Only coomerfans supports it today.
+        /// </summary>
+        private async Task<List<ExternalCreator>> SearchCreatorsFromApi(string site, string query)
+        {
+            try
+            {
+                if (site.Contains("coomerfans"))
+                {
+                    var coomerFansApi = new CoomerFansAPI(_coomerFansLogger);
+                    var results = await coomerFansApi.SearchCreatorsAsync(
+                        query, ServiceType == "all" ? null : ServiceType);
+                    return ConvertToExternalCreators(results, "coomerfans.com");
+                }
+
+                return new List<ExternalCreator>();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError($"Error running live creator search: {ex.Message}");
                 return new List<ExternalCreator>();
             }
         }
@@ -1173,7 +1527,7 @@ namespace Siphon.Pages
 
         private List<ExternalCreator> ConvertToExternalCreators(List<KemonoAPI.CreatorResult> results, string domain)
         {
-            return results.Select(r => new ExternalCreator
+            return results.Select((r, i) => new ExternalCreator
             {
                 Id = r.Id,
                 Name = r.Name,
@@ -1182,13 +1536,14 @@ namespace Siphon.Pages
                 Updated = r.Updated,
                 Indexed = r.Indexed,
                 Favorited = r.Favorited,
+                SortIndex = i,
                 OriginalUrl = $"https://{domain}/{r.Service}/user/{r.Id}"
             }).ToList();
         }
 
         private List<ExternalCreator> ConvertToExternalCreators(List<CoomerFansAPI.CreatorResult> results, string domain)
         {
-            return results.Select(r => new ExternalCreator
+            return results.Select((r, i) => new ExternalCreator
             {
                 Id = r.Id,
                 Name = r.Name,
@@ -1197,13 +1552,14 @@ namespace Siphon.Pages
                 Updated = r.Updated,
                 Indexed = r.Indexed,
                 Favorited = r.Favorited,
+                SortIndex = i,
                 OriginalUrl = $"https://{domain}/u/{r.Service}/{r.Id}/{r.Name}"
             }).ToList();
         }
 
         private List<ExternalCreator> ConvertToExternalCreators(List<CoomerAPI.CreatorResult> results, string domain)
         {
-            return results.Select(r => new ExternalCreator
+            return results.Select((r, i) => new ExternalCreator
             {
                 Id = r.Id,
                 Name = r.Name,
@@ -1212,6 +1568,7 @@ namespace Siphon.Pages
                 Updated = r.Updated,
                 Indexed = r.Indexed,
                 Favorited = r.Favorited,
+                SortIndex = i,
                 OriginalUrl = $"https://{domain}/{r.Service}/user/{r.Id}"
             }).ToList();
         }

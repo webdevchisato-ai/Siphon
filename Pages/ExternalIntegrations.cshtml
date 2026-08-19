@@ -184,6 +184,18 @@
             flex: 1;
             text-align: center;
         }
+
+
+    /* Pagination bar */
+    .page-number-btn {
+        min-width: 38px;
+    }
+
+    .page-ellipsis {
+        padding: 0 4px;
+        color: #888;
+        user-select: none;
+    }
 </style>
 
 <div class="container-fluid py-4">
@@ -313,6 +325,7 @@
                         <div class="mb-3">
                             <label class="form-label small fw-bold">User ID or Name</label>
                             <input asp-for="SearchUser" id="SearchUser" class="form-control form-control-sm" placeholder="e.g. 3295915" />
+                            <small class="text-muted d-block" style="font-size: 0.7em;" id="searchUserHint"></small>
                             <select id="redditSubredditSelect" class="form-select form-select-sm" style="display: none;" onchange="document.getElementById('SearchUser').value = this.value;">
                                 <option value="">-- Select Subreddit --</option>
                             </select>
@@ -327,6 +340,7 @@
                                 <option value="alphabetical">Alphabetical</option>
                                 <option value="service">Service</option>
                             </select>
+                            <small class="text-muted d-block" style="font-size: 0.7em;" id="sortHint"></small>
                         </div>
 
                         <div class="post-specific-filter" style="display: none;">
@@ -412,15 +426,29 @@
                 }
             </div>
 
-            <div class="d-flex justify-content-center my-5 gap-2" id="paginationControls" style="display: none;">
-                <button type="button" class="btn btn-outline-dark px-4" id="btnLoadPrev" onclick="loadPrevPage()">
-                    <i class="bi bi-arrow-left"></i> Previous
-                </button>
+            <nav id="paginationControls" class="my-5" style="display: none;">
+                <div class="d-flex flex-wrap justify-content-center align-items-center gap-2">
+                    <button type="button" class="btn btn-outline-dark px-3" id="btnLoadPrev" onclick="loadPrevPage()">
+                        <i class="bi bi-arrow-left"></i> Previous
+                    </button>
 
-                <button type="button" class="btn btn-dark px-4" id="btnLoadMore" onclick="loadNextPage()">
-                    Load More <i class="bi bi-arrow-right"></i>
-                </button>
-            </div>
+                    <div class="btn-group" role="group" id="pageNumbers"></div>
+
+                    <button type="button" class="btn btn-dark px-3" id="btnLoadMore" onclick="loadNextPage()">
+                        Next <i class="bi bi-arrow-right"></i>
+                    </button>
+
+                    <div class="input-group input-group-sm ms-2" style="width: 165px;">
+                        <span class="input-group-text">Page</span>
+                        <input type="number" class="form-control" id="pageJumpInput" min="1" value="1" onkeydown="if(event.key === 'Enter'){ event.preventDefault(); jumpToPage(); }" />
+                        <button class="btn btn-outline-dark" type="button" onclick="jumpToPage()">Go</button>
+                    </div>
+                </div>
+
+                <div class="text-center mt-2">
+                    <small class="text-muted" id="pageSummary"></small>
+                </div>
+            </nav>
         </div>
     </div>
 </div>
@@ -525,22 +553,39 @@
         const searchInput = document.getElementById('SearchUser');
         const searchLabel = searchInput.previousElementSibling;
         const redditSelect = document.getElementById('redditSubredditSelect');
+        const hint = document.getElementById('searchUserHint');
+        const sortHint = document.getElementById('sortHint');
 
         if (selectedSite === 'rule34.xxx') {
             searchLabel.innerText = "Tags (Space separated)";
             searchInput.placeholder = "e.g. animated high_res";
             searchInput.style.display = 'block';
             redditSelect.style.display = 'none';
+            hint.innerText = '';
         } else if (selectedSite === 'reddit.com') {
             searchLabel.innerText = "Select Subreddit";
             searchInput.style.display = 'none';
             redditSelect.style.display = 'block';
+            hint.innerText = '';
             populateRedditDropdown();
+        } else if (selectedSite === 'coomerfans.com') {
+            searchLabel.innerText = "User ID, Name or Profile URL";
+            searchInput.placeholder = "id/username";
+            searchInput.style.display = 'block';
+            redditSelect.style.display = 'none';
+            hint.innerText = 'Accepts a name, "id/username", or a full /u/ profile URL.';
         } else {
             searchLabel.innerText = "User ID or Name";
             searchInput.placeholder = "e.g. 3295915";
             searchInput.style.display = 'block';
             redditSelect.style.display = 'none';
+            hint.innerText = '';
+        }
+
+        if (sortHint) {
+            sortHint.innerText = (selectedSite === 'coomerfans.com')
+                ? 'CoomerFans exposes no favourites/dates – these fall back to site order.'
+                : '';
         }
     }
 
@@ -568,7 +613,7 @@
         updateSearchLabels();
 
         // Ensure Reddit dropdown gets populated on load if Reddit is already selected
-        if(siteSelect.value === 'reddit.com') {
+        if (siteSelect.value === 'reddit.com') {
             populateRedditDropdown();
         }
     });
@@ -613,11 +658,13 @@
             updateSearchLabels();
         }
 
-        // Reset dynamic offset so clicking "Load More" after "Back" works perfectly
+        // Reset pagination state so clicking "Next" after "Back" works perfectly
         const offsetInput = document.getElementById('Offset');
         if (offsetInput) {
             let currentOffset = parseInt(offsetInput.value) || 0;
-            dynamicNextOffset = currentOffset + 50;
+            paginationState.currentOffset = currentOffset;
+            paginationState.nextOffset = currentOffset + paginationState.pageSize;
+            paginationState.currentPage = Math.floor(currentOffset / paginationState.pageSize) + 1;
         }
     });
 
@@ -633,11 +680,11 @@
 
         try {
             const res = await fetch('?handler=SubredditRegistry');
-            if(res.ok) {
+            if (res.ok) {
                 const subs = await res.json();
                 renderSubredditTable(subs);
             }
-        } catch(e) {
+        } catch (e) {
             tbody.innerHTML = '<tr><td colspan="3" class="text-danger text-center">Failed to load registry.</td></tr>';
         }
     }
@@ -646,7 +693,7 @@
         const tbody = document.getElementById('redditRegistryTableBody');
         tbody.innerHTML = '';
 
-        if(subs.length === 0) {
+        if (subs.length === 0) {
             tbody.innerHTML = '<tr><td colspan="3" class="text-center text-muted">No subreddits registered yet.</td></tr>';
             return;
         }
@@ -654,13 +701,13 @@
         subs.forEach(s => {
             const tr = document.createElement('tr');
             tr.innerHTML = `
-                <td class="fw-bold">${s.name}</td>
-                <td class="text-muted">r/${s.subredditName}</td>
-                <td class="text-end">
-                    <button class="btn btn-sm btn-outline-primary me-1" onclick="openEditRedditModal('${s.id}', '${s.name.replace(/'/g, "\\'")}', '${s.subredditName}')"><i class="bi bi-pencil"></i></button>
-                    <button class="btn btn-sm btn-outline-danger" onclick="deleteSubreddit('${s.id}')"><i class="bi bi-trash"></i></button>
-                </td>
-            `;
+                    <td class="fw-bold">${s.name}</td>
+                    <td class="text-muted">r/${s.subredditName}</td>
+                    <td class="text-end">
+                        <button class="btn btn-sm btn-outline-primary me-1" onclick="openEditRedditModal('${s.id}', '${s.name.replace(/'/g, "\\'")}', '${s.subredditName}')"><i class="bi bi-pencil"></i></button>
+                        <button class="btn btn-sm btn-outline-danger" onclick="deleteSubreddit('${s.id}')"><i class="bi bi-trash"></i></button>
+                    </td>
+                `;
             tbody.appendChild(tr);
         });
     }
@@ -671,23 +718,23 @@
 
         try {
             const res = await fetch('?handler=SubredditRegistry');
-            if(res.ok) {
+            if (res.ok) {
                 const subs = await res.json();
                 select.innerHTML = '<option value="">-- Select Subreddit --</option>';
                 subs.forEach(s => {
                     const opt = document.createElement('option');
                     opt.value = s.subredditName;
                     opt.textContent = `${s.name} (r/${s.subredditName})`;
-                    if(s.subredditName === currentVal) opt.selected = true;
+                    if (s.subredditName === currentVal) opt.selected = true;
                     select.appendChild(opt);
                 });
 
-                if(!select.value && subs.length > 0) {
+                if (!select.value && subs.length > 0) {
                     select.value = subs[0].subredditName;
                     document.getElementById('SearchUser').value = subs[0].subredditName;
                 }
             }
-        } catch(e) {}
+        } catch (e) { }
     }
 
     document.getElementById('addRedditForm').addEventListener('submit', async (e) => {
@@ -708,15 +755,15 @@
                 body: JSON.stringify({ url: urlInput.value })
             });
 
-            if(res.ok) {
+            if (res.ok) {
                 urlInput.value = '';
                 await loadSubredditRegistry();
-                if(siteSelect.value === 'reddit.com') populateRedditDropdown();
+                if (siteSelect.value === 'reddit.com') populateRedditDropdown();
             } else {
                 const err = await res.json();
                 alert(err.message || 'Failed to add subreddit');
             }
-        } catch(e) {
+        } catch (e) {
             alert('Network error adding subreddit');
         } finally {
             btn.disabled = false;
@@ -725,7 +772,7 @@
     });
 
     async function deleteSubreddit(id) {
-        if(!confirm("Remove this subreddit from the registry?")) return;
+        if (!confirm("Remove this subreddit from the registry?")) return;
 
         try {
             const res = await fetch('?handler=DeleteSubreddit', {
@@ -736,11 +783,11 @@
                 },
                 body: JSON.stringify({ id: id })
             });
-            if(res.ok) {
+            if (res.ok) {
                 await loadSubredditRegistry();
-                if(siteSelect.value === 'reddit.com') populateRedditDropdown();
+                if (siteSelect.value === 'reddit.com') populateRedditDropdown();
             }
-        } catch(e) { alert('Error deleting.'); }
+        } catch (e) { alert('Error deleting.'); }
     }
 
     function openEditRedditModal(id, name, sub) {
@@ -765,12 +812,12 @@
                 },
                 body: JSON.stringify({ id: id, name: name, subredditName: sub })
             });
-            if(res.ok) {
+            if (res.ok) {
                 bootstrap.Modal.getInstance(document.getElementById('editRedditModal')).hide();
                 await loadSubredditRegistry();
-                if(siteSelect.value === 'reddit.com') populateRedditDropdown();
+                if (siteSelect.value === 'reddit.com') populateRedditDropdown();
             }
-        } catch(e) { alert('Error saving edit.'); }
+        } catch (e) { alert('Error saving edit.'); }
     }
 
 
@@ -797,6 +844,7 @@
         statusIcon.className = 'bi bi-info-circle-fill flex-shrink-0 me-3 fs-3';
         statusHeader.innerText = "Processing";
         statusMessage.innerText = "Initializing connection...";
+        paginationControls.style.display = 'none';
 
         const params = new URLSearchParams(window.location.search);
 
@@ -822,7 +870,7 @@
 
                 for (const part of parts) {
                     if (part.trim().startsWith('data: ')) {
-                         processMessage(part.trim(), statusAlert, statusHeader, statusMessage, statusIcon, resultsContainer, paginationControls);
+                        processMessage(part.trim(), statusAlert, statusHeader, statusMessage, statusIcon, resultsContainer, paginationControls);
                     }
                 }
             }
@@ -842,7 +890,7 @@
                 statusMessage.innerText = data.payload;
             } else if (data.type === 'metaOffset') {
                 const meta = JSON.parse(data.payload);
-                updatePaginationLinks(meta.nextOffset);
+                renderPagination(meta);
             } else if (data.type === 'error') {
                 statusAlert.className = 'alert alert-danger d-flex align-items-center shadow';
                 statusIcon.className = 'bi bi-exclamation-triangle-fill flex-shrink-0 me-3 fs-3';
@@ -852,13 +900,13 @@
                 // Replace spinner with error directly in the grid
                 if (resultsContainer.innerHTML.includes('spinner-grow')) {
                     resultsContainer.innerHTML = `
-                        <div class="text-center py-5">
-                            <div class="mb-3"><i class="bi bi-exclamation-triangle text-danger" style="font-size: 4rem;"></i></div>
-                            <h4 class="fw-bold text-danger">Search Failed</h4>
-                            <p class="text-muted">${data.payload}</p>
-                            <button type="button" onclick="document.getElementById('Offset').value='0'; document.getElementById('filterForm').submit();" class="btn btn-outline-secondary mt-3"><i class="bi bi-arrow-counterclockwise"></i> Reset Search</button>
-                        </div>
-                    `;
+                            <div class="text-center py-5">
+                                <div class="mb-3"><i class="bi bi-exclamation-triangle text-danger" style="font-size: 4rem;"></i></div>
+                                <h4 class="fw-bold text-danger">Search Failed</h4>
+                                <p class="text-muted">${data.payload}</p>
+                                <button type="button" onclick="document.getElementById('Offset').value='0'; document.getElementById('filterForm').submit();" class="btn btn-outline-secondary mt-3"><i class="bi bi-arrow-counterclockwise"></i> Reset Search</button>
+                            </div>
+                        `;
                     paginationControls.style.display = 'none';
                 }
             } else if (data.type === 'warning') {
@@ -887,21 +935,21 @@
                 // Replace spinner with warning directly in the grid
                 if (resultsContainer.innerHTML.includes('spinner-grow') || isEndOfFeed) {
                     resultsContainer.innerHTML = `
-                        <div class="text-center py-5">
-                            <div class="mb-3"><i class="bi ${isEndOfFeed ? 'bi-journal-x' : 'bi-exclamation-circle'} text-warning" style="font-size: 4rem;"></i></div>
-                            <h4 class="fw-bold text-warning">${isEndOfFeed ? 'End of Feed' : 'Notice'}</h4>
-                            <p class="text-muted">${data.payload}</p>
-                            ${prevBtnHtml}
-                            ${backToArtistBtnHtml}
-                            <button type="button" onclick="document.getElementById('Offset').value='0'; document.getElementById('filterForm').submit();" class="btn btn-outline-secondary mt-3"><i class="bi bi-arrow-counterclockwise"></i> Back to Start</button>
-                        </div>
-                    `;
+                            <div class="text-center py-5">
+                                <div class="mb-3"><i class="bi ${isEndOfFeed ? 'bi-journal-x' : 'bi-exclamation-circle'} text-warning" style="font-size: 4rem;"></i></div>
+                                <h4 class="fw-bold text-warning">${isEndOfFeed ? 'End of Feed' : 'Notice'}</h4>
+                                <p class="text-muted">${data.payload}</p>
+                                ${prevBtnHtml}
+                                ${backToArtistBtnHtml}
+                                <button type="button" onclick="document.getElementById('Offset').value='0'; document.getElementById('filterForm').submit();" class="btn btn-outline-secondary mt-3"><i class="bi bi-arrow-counterclockwise"></i> Back to Start</button>
+                            </div>
+                        `;
                     paginationControls.style.display = 'none';
                 }
             } else if (data.type === 'htmlGrid') {
                 resultsContainer.innerHTML = data.payload;
                 reinitLazyLoading();
-                paginationControls.style.display = 'flex';
+                paginationControls.style.display = 'block';
 
                 // --- RESTORE SCROLL POSITION ---
                 if (document.getElementById('viewModeSelect').value === 'artists') {
@@ -937,7 +985,7 @@
                     vidEl.style.display = 'block';
                     vidEl.load(); // Forces the browser to load the new src data
 
-                    if(iconEl) iconEl.style.display = 'inline-block';
+                    if (iconEl) iconEl.style.display = 'inline-block';
 
                     const card = vidEl.closest('.post-card');
                     if (card) {
@@ -968,29 +1016,110 @@
     }
 
     // --- PAGINATION TIED TO FILTER FORM ---
-    let dynamicNextOffset = @(Model.Offset + 50);
+    let paginationState = {
+        currentOffset: @Model.Offset,
+        nextOffset: @(Model.Offset + 50),
+        prevOffset: @(Model.Offset - 50 < 0 ? 0 : Model.Offset - 50),
+        pageSize: 50,
+        currentPage: @((Model.Offset / 50) + 1),
+        totalPages: -1,
+        totalItems: -1,
+        hasMore: false,
+        approximate: true
+    };
 
-    function updatePaginationLinks(newNextOffset) {
-        dynamicNextOffset = newNextOffset;
-        const currentOffset = parseInt(document.getElementById('Offset').value) || 0;
+    function renderPagination(meta) {
+        paginationState = Object.assign(paginationState, meta || {});
+
+        const controls = document.getElementById('paginationControls');
+        const pageNumbers = document.getElementById('pageNumbers');
         const btnPrev = document.getElementById('btnLoadPrev');
+        const btnNext = document.getElementById('btnLoadMore');
+        const summary = document.getElementById('pageSummary');
+        const jump = document.getElementById('pageJumpInput');
 
-        // Hide the Previous button if we are at the beginning
-        if (currentOffset <= 0) {
-            btnPrev.style.display = 'none';
-        } else {
-            btnPrev.style.display = '';
+        const cur = paginationState.currentPage || 1;
+        const total = paginationState.totalPages || -1;
+
+        // Keep the hidden Offset field in sync – the server may have clamped it.
+        const offsetInput = document.getElementById('Offset');
+        if (offsetInput && typeof paginationState.currentOffset === 'number') {
+            offsetInput.value = paginationState.currentOffset;
         }
+
+        btnPrev.style.display = cur > 1 ? '' : 'none';
+        btnNext.style.display = paginationState.hasMore ? '' : 'none';
+
+        pageNumbers.innerHTML = '';
+        if (total > 1) {
+            buildPageButtons(pageNumbers, cur, total);
+            jump.max = total;
+            summary.innerText = `Page ${cur} of ${paginationState.approximate ? '~' : ''}${total}` +
+                (paginationState.totalItems > 0 ? ` · ${paginationState.totalItems} results` : '');
+        } else if (total === 1) {
+            summary.innerText = paginationState.totalItems > 0
+                ? `${paginationState.totalItems} result${paginationState.totalItems === 1 ? '' : 's'} · single page`
+                : 'Single page';
+        } else {
+            jump.removeAttribute('max');
+            summary.innerText = `Page ${cur}`;
+        }
+
+        jump.value = cur;
+        controls.style.display = 'block';
+    }
+
+    function buildPageButtons(container, current, total) {
+        const window = 2;               // pages either side of the current one
+        const pages = new Set([1, total]);
+
+        for (let p = current - window; p <= current + window; p++) {
+            if (p >= 1 && p <= total) pages.add(p);
+        }
+
+        const sorted = Array.from(pages).sort((a, b) => a - b);
+        let previous = 0;
+
+        sorted.forEach(p => {
+            if (previous && p - previous > 1) {
+                const gap = document.createElement('span');
+                gap.className = 'page-ellipsis';
+                gap.innerText = '…';
+                container.appendChild(gap);
+            }
+
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn btn-sm page-number-btn ' + (p === current ? 'btn-primary' : 'btn-outline-secondary');
+            btn.innerText = p;
+            btn.onclick = () => goToPage(p);
+            container.appendChild(btn);
+
+            previous = p;
+        });
+    }
+
+    function goToPage(page) {
+        let p = parseInt(page);
+        if (isNaN(p) || p < 1) p = 1;
+        if (paginationState.totalPages > 0 && p > paginationState.totalPages) p = paginationState.totalPages;
+
+        document.getElementById('Offset').value = (p - 1) * paginationState.pageSize;
+        document.getElementById('filterForm').submit();
+    }
+
+    function jumpToPage() {
+        goToPage(document.getElementById('pageJumpInput').value);
     }
 
     function loadNextPage() {
-        document.getElementById('Offset').value = dynamicNextOffset;
+        document.getElementById('Offset').value = paginationState.nextOffset;
         document.getElementById('filterForm').submit();
     }
 
     function loadPrevPage() {
         let currentOffset = parseInt(document.getElementById('Offset').value) || 0;
-        let prev = currentOffset - 50;
+        let prev = currentOffset - paginationState.pageSize;
         if (prev < 0) prev = 0;
         document.getElementById('Offset').value = prev;
         document.getElementById('filterForm').submit();
@@ -1251,9 +1380,9 @@
             const mins = Math.floor(seconds / 60);
             const secs = Math.floor(seconds % 60);
             const hours = Math.floor(mins / 60);
-            if(hours > 0) {
-                 const remainingMins = mins % 60;
-                 return `${hours}:${remainingMins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+            if (hours > 0) {
+                const remainingMins = mins % 60;
+                return `${hours}:${remainingMins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
             }
             return `${mins}:${secs.toString().padStart(2, '0')}`;
         }

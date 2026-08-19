@@ -1,4 +1,5 @@
-﻿using Microsoft.Extensions.Logging;
+﻿// Services/LookupServices/CoomerAPI.cs
+using Microsoft.Extensions.Logging;
 using PuppeteerSharp;
 using System.Collections.Concurrent;
 using System.Net;
@@ -15,6 +16,21 @@ namespace Siphon.Services.LookupServices
         private readonly string _sessionCookie;
         private const string Domain = "coomer.st";
         private const string ImageDomain = "img.coomer.st";
+
+        // The caller advances Offset in steps of 50, so one "page" == 50 posts.
+        private const int PageSize = 50;
+
+        /// <summary>
+        /// Total page count for the lookup that just ran, or -1 when unknown.
+        /// Read by ExternalIntegrationsModel to build the page selector.
+        /// </summary>
+        public int LastKnownPageCount { get; private set; } = -1;
+
+        /// <summary>
+        /// True when LastKnownPageCount came from a real total, false when it was
+        /// inferred from a short final page (i.e. it's a floor, not a total).
+        /// </summary>
+        public bool LastPageCountIsExact { get; private set; } = false;
 
         public CoomerAPI(ILogger<CoomerAPI> logger, string sessionCookie)
         {
@@ -127,6 +143,14 @@ namespace Siphon.Services.LookupServices
                     }
                     else if (Regex.IsMatch(jsonContent, offsetErrorPattern, RegexOptions.IgnoreCase))
                     {
+                        // The error text carries the real total – use it for the page count.
+                        var totalMatch = Regex.Match(jsonContent, @"total count (?<t>\d+)", RegexOptions.IgnoreCase);
+                        if (totalMatch.Success && int.TryParse(totalMatch.Groups["t"].Value, out int knownTotal) && knownTotal > 0)
+                        {
+                            LastKnownPageCount = (int)Math.Ceiling(knownTotal / (double)PageSize);
+                            LastPageCountIsExact = true;
+                        }
+
                         return new List<PostResult>() { new PostResult { Id = "End Of Posts" } };
                     }
                     else
@@ -135,7 +159,9 @@ namespace Siphon.Services.LookupServices
                     }
                 }
 
-                return ParsePosts(jsonContent, serviceType, searchUser);
+                var posts = ParsePosts(jsonContent, serviceType, searchUser);
+                await UpdatePageCountAsync(client, serviceType, searchUser, offset, posts.Count);
+                return posts;
             }
             catch (Exception ex)
             {
@@ -145,6 +171,55 @@ namespace Siphon.Services.LookupServices
             finally
             {
                 if (browser != null) await browser.CloseAsync();
+            }
+        }
+
+        /// <summary>
+        /// Works out how many pages this lookup has. Prefers the creator's real post
+        /// count from the legacy endpoint; falls back to "a short page is the last
+        /// page" when that isn't available (global feeds, older mirrors).
+        /// </summary>
+        private async Task UpdatePageCountAsync(
+            HttpClient client, string serviceType, string searchUser, int offset, int returnedCount)
+        {
+            int currentPage = (offset / PageSize) + 1;
+
+            // Fallback first so we always have something if the count call fails.
+            if (returnedCount < PageSize)
+            {
+                LastKnownPageCount = currentPage;
+                LastPageCountIsExact = false;
+            }
+
+            bool isUserFeed = !string.IsNullOrWhiteSpace(searchUser) && serviceType != "all";
+            if (!isUserFeed) return;
+
+            try
+            {
+                string countUrl = $"https://{Domain}/api/v1/{serviceType}/user/{searchUser}/posts-legacy";
+                var resp = await client.GetAsync(countUrl);
+
+                if (!resp.IsSuccessStatusCode)
+                {
+                    _logger.LogInformation($"[Coomer] Post-count endpoint unavailable ({(int)resp.StatusCode}); using short-page heuristic.");
+                    return;
+                }
+
+                string body = await resp.Content.ReadAsStringAsync();
+                var node = JsonNode.Parse(body);
+
+                string rawCount = node?["props"]?["count"]?.ToString();
+                if (!int.TryParse(rawCount, out int total) || total <= 0) return;
+
+                // We page in 50s regardless of what the API reports as its own limit.
+                LastKnownPageCount = (int)Math.Ceiling(total / (double)PageSize);
+                LastPageCountIsExact = true;
+
+                _logger.LogInformation($"[Coomer] {serviceType}/{searchUser} has {total} posts ({LastKnownPageCount} pages).");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning($"[Coomer] Failed to read post count: {ex.Message}");
             }
         }
 

@@ -1,4 +1,5 @@
-﻿using Microsoft.Extensions.Logging;
+﻿// Services/LookupServices/RedditAPI.cs
+using Microsoft.Extensions.Logging;
 using Siphon.Services.LegacyDownloaders.Video;
 using System.Collections.Concurrent;
 using System.Net;
@@ -14,6 +15,18 @@ namespace Siphon.Services.LookupServices
 
         // Cache to bridge integer offsets to Reddit's cursor-based 'after' tokens
         private static readonly ConcurrentDictionary<string, string> _paginationCache = new ConcurrentDictionary<string, string>();
+
+        /// <summary>
+        /// Reddit listings are cursor-based with no total, so this stays -1 until we
+        /// hit a page with no 'after' token – at which point we know it's the last one.
+        /// </summary>
+        public int LastKnownPageCount { get; private set; } = -1;
+
+        /// <summary>
+        /// True only when we've reached a page Reddit says has no successor. Reddit
+        /// never gives a total up front, so there's no way to know sooner.
+        /// </summary>
+        public bool LastPageCountIsExact { get; private set; } = false;
 
         public RedditAPI(ILogger<RedditAPI> logger, string redditCookie)
         {
@@ -128,6 +141,13 @@ namespace Siphon.Services.LookupServices
                 if (!string.IsNullOrWhiteSpace(nextAfter))
                 {
                     _paginationCache[$"{subName}_{offset + limit}"] = nextAfter;
+                }
+                else
+                {
+                    // No cursor forward means this is the final page of the listing.
+                    LastKnownPageCount = (offset / limit) + 1;
+                    LastPageCountIsExact = true;
+                    _logger.LogInformation($"[Reddit] r/{subName} ended at page {LastKnownPageCount} (no 'after' token).");
                 }
 
                 if (postsArray == null || postsArray.Count == 0)

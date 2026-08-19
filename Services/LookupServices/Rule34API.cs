@@ -1,7 +1,9 @@
-﻿using Microsoft.Extensions.Logging;
+﻿// Services/LookupServices/Rule34API.cs
+using Microsoft.Extensions.Logging;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace Siphon.Services.LookupServices
 {
@@ -11,6 +13,26 @@ namespace Siphon.Services.LookupServices
         private readonly HttpClient _httpClient;
         private readonly string _userId;
         private readonly string _apiKey;
+
+        // The caller advances Offset in steps of 50, so one "page" == 50 posts.
+        private const int PageSize = 50;
+
+        // Total post count per tag query. The dapi count doesn't change while the
+        // user pages, so fetch it once and reuse it.
+        private static readonly ConcurrentDictionary<string, int> _tagCountCache =
+            new ConcurrentDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Total page count for the lookup that just ran, or -1 when unknown.
+        /// Read by ExternalIntegrationsModel to build the page selector.
+        /// </summary>
+        public int LastKnownPageCount { get; private set; } = -1;
+
+        /// <summary>
+        /// True when LastKnownPageCount came from the dapi total, false when it was
+        /// inferred from a short final page.
+        /// </summary>
+        public bool LastPageCountIsExact { get; private set; } = false;
 
         public Rule34API(ILogger<Rule34API> logger, string userId, string apiKey)
         {
@@ -54,7 +76,7 @@ namespace Siphon.Services.LookupServices
         {
             try
             {
-                int limit = 50;
+                int limit = PageSize;
                 string tagQuery = string.IsNullOrWhiteSpace(tags) ? "index" : Uri.EscapeDataString(tags);
                 bool attemptAuth = !string.IsNullOrWhiteSpace(_userId) && !string.IsNullOrWhiteSpace(_apiKey);
 
@@ -83,7 +105,16 @@ namespace Siphon.Services.LookupServices
                 {
                     if (!jsonContent.Contains("Missing authentication"))
                     {
-                        return ParseJsonPayload(jsonContent);
+                        var posts = ParseJsonPayload(jsonContent);
+
+                        bool isSentinel = posts.Count == 1 &&
+                                          (posts[0].Id == "End Of Posts" || posts[0].Id == "Not Found");
+                        if (!isSentinel)
+                        {
+                            await UpdatePageCountAsync(tagQuery, offset, posts.Count);
+                        }
+
+                        return posts;
                     }
                     _logger.LogError("[Rule34API] Auth error detected in API payload. Keys may be invalid.");
                 }
@@ -99,6 +130,56 @@ namespace Siphon.Services.LookupServices
                 _logger.LogError($"[Rule34API] Critical Fetch Error: {ex.Message}\n{ex.StackTrace}");
                 return new List<PostResult>();
             }
+        }
+
+        /// <summary>
+        /// The XML form of the dapi endpoint puts a total on the root element
+        /// (&lt;posts count="12345" ...&gt;), so limit=1 gets us the page count for a
+        /// tag query in a single cheap request. Falls back to the short-page heuristic.
+        /// </summary>
+        private async Task UpdatePageCountAsync(string tagQuery, int offset, int returnedCount)
+        {
+            int currentPage = (offset / PageSize) + 1;
+
+            // Fallback first so we always have something if the count call fails.
+            if (returnedCount < PageSize)
+            {
+                LastKnownPageCount = currentPage;
+                LastPageCountIsExact = false;
+            }
+
+            if (_tagCountCache.TryGetValue(tagQuery, out int cachedTotal))
+            {
+                ApplyTotal(cachedTotal);
+                return;
+            }
+
+            try
+            {
+                string countUrl = $"https://api.rule34.xxx/index.php?page=dapi&s=post&q=index&limit=1&tags={tagQuery}&user_id={_userId}&api_key={_apiKey}";
+                var resp = await _httpClient.GetAsync(countUrl);
+                if (!resp.IsSuccessStatusCode) return;
+
+                string xml = await resp.Content.ReadAsStringAsync();
+
+                var m = Regex.Match(xml, @"<posts[^>]*\bcount=""(?<c>\d+)""", RegexOptions.IgnoreCase);
+                if (!m.Success || !int.TryParse(m.Groups["c"].Value, out int total) || total <= 0) return;
+
+                _tagCountCache[tagQuery] = total;
+                ApplyTotal(total);
+
+                _logger.LogInformation($"[Rule34API] Tag query '{tagQuery}' has {total} posts ({LastKnownPageCount} pages).");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning($"[Rule34API] Failed to read post count: {ex.Message}");
+            }
+        }
+
+        private void ApplyTotal(int total)
+        {
+            LastKnownPageCount = (int)Math.Ceiling(total / (double)PageSize);
+            LastPageCountIsExact = true;
         }
 
         private List<PostResult> ParseJsonPayload(string jsonContent)
