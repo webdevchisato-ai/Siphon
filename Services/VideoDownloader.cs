@@ -28,6 +28,7 @@ namespace Siphon.Services
         private string _rule34UserID = "";
         private string _rule34APIKey = "";
         private string _redditCookie = "";
+        private string _javinfoApiKey = "";
 
         public VideoDownloader(IWebHostEnvironment env, ILogger<VideoDownloader> logger)
         {
@@ -82,6 +83,8 @@ namespace Siphon.Services
                     await new RedditDownloader(_downloadPath, job.Url, job, _redditCookie, _logger, _env).Download(token);
                 else if (job.Url.Contains("coomerfans.com"))
                     await new CoomerFansDownloader(_downloadPath, job.Url, job, _coomerSession, _logger, _env).Download(token);
+                else if (job.Url.Contains("missav.ws"))
+                    await new MissavDownloader(_downloadPath, job.Url, job, _javinfoApiKey, _logger, _env).Download(token);
                 else
                     await new UniversalDownloader(_downloadPath, job.Url, job).Download(token);
 
@@ -157,6 +160,11 @@ namespace Siphon.Services
                         thumb = await TryGetHentaiDudeThumbnail(job.Url, _logger, _cfClearance, _mangaViewCookie, _HentaiDudeAgent);
                     }
 
+                    if (job.Url.Contains("missav.ws"))
+                    {
+                        thumb = await TryDownloadMissavThumbnailAsync(job.Url, job.Id);
+                    }
+
                     if (!string.IsNullOrWhiteSpace(title)) job.Filename = SharedScraperLogic.SanitizeFileName(title, _downloadPath);
                     if (!string.IsNullOrWhiteSpace(thumb)) job.ThumbnailUrl = thumb;
                 }
@@ -184,6 +192,11 @@ namespace Siphon.Services
                     if (job.Url.Contains("hentaidude.xxx"))
                     {
                         thumb = await TryGetHentaiDudeThumbnail(job.Url, _logger, _cfClearance, _mangaViewCookie, _HentaiDudeAgent);
+                    }
+
+                    if (job.Url.Contains("missav.ws"))
+                    {
+                        thumb = await TryDownloadMissavThumbnailAsync(job.Url, job.Id);
                     }
 
                     if (!string.IsNullOrWhiteSpace(title)) job.Filename = SharedScraperLogic.SanitizeFileName(title, _downloadPath);
@@ -260,6 +273,110 @@ namespace Siphon.Services
                 await Task.Delay(2000, token);
             }
             return false;
+        }
+
+        private async Task<string> TryDownloadMissavThumbnailAsync(string videoUrl, string jobId)
+        {
+            _logger.LogInformation("Missav Url Identified, Attempting to download preview image");
+
+            // 1. Setup Local Directory
+            string previewDir = Path.Combine(_env.WebRootPath, "PreviewImages");
+            if (!Directory.Exists(previewDir)) Directory.CreateDirectory(previewDir);
+
+            // 2. Resolve the remote cover URL via the javinfo CLI
+            string remoteUrl = null;
+            try
+            {
+                var resolver = new MissavThumbnailResolver(_javinfoApiKey, _logger, _env);
+                remoteUrl = await resolver.TryGetMissavThumbnail(videoUrl);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError($"Error resolving Missav thumbnail URL: {ex.Message}");
+            }
+
+            if (string.IsNullOrEmpty(remoteUrl))
+            {
+                _logger.LogInformation("No cover URL resolved. Using default icon.");
+                return "/favicon.ico";
+            }
+
+            // 3. Download it server-side. The browser can't hotlink this directly — the CDN
+            //    rejects an off-origin Referer, and the asset may be unreachable from the
+            //    client's network even when it resolves fine from inside the container.
+            //    Tor first (matching the rest of the pipeline), then direct as a fallback.
+            string localPath = await FetchMissavCoverAsync(remoteUrl, previewDir, jobId, useTor: true);
+            if (localPath != null) return localPath;
+
+            _logger.LogInformation("Tor fetch failed for cover image, retrying direct...");
+            localPath = await FetchMissavCoverAsync(remoteUrl, previewDir, jobId, useTor: false);
+            if (localPath != null) return localPath;
+
+            // Absolute failsafe
+            return "/favicon.ico";
+        }
+
+        private async Task<string> FetchMissavCoverAsync(string remoteUrl, string previewDir, string jobId, bool useTor)
+        {
+            try
+            {
+                HttpClientHandler handler;
+                if (useTor)
+                {
+                    var proxy = new WebProxy("socks5://127.0.0.1:9050");
+                    handler = new HttpClientHandler { Proxy = proxy };
+                }
+                else
+                {
+                    handler = new HttpClientHandler { UseProxy = false };
+                }
+
+                using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
+
+                var request = new HttpRequestMessage(HttpMethod.Get, remoteUrl);
+
+                // Same headers the page itself would send when loading the poster.
+                request.Headers.TryAddWithoutValidation("Referer", "https://missav.ws/");
+                request.Headers.TryAddWithoutValidation("User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36");
+
+                using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    _logger.LogInformation($"Cover fetch returned {(int)response.StatusCode} for {remoteUrl}");
+                    return null;
+                }
+
+                // Guard against an XML error body being saved as a .jpg — an OSS NoSuchKey
+                // response is a 404, but a proxy or block page may return 200 with HTML.
+                string contentType = response.Content.Headers.ContentType?.MediaType;
+                if (contentType != null && !contentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                {
+                    _logger.LogInformation($"Cover fetch returned non-image content ({contentType}) for {remoteUrl}");
+                    return null;
+                }
+
+                string extension = Path.GetExtension(new Uri(remoteUrl).AbsolutePath);
+                if (string.IsNullOrEmpty(extension)) extension = ".jpg";
+
+                string localFileName = $"{jobId}{extension}";
+                string savePath = Path.Combine(previewDir, localFileName);
+
+                using (var stream = await response.Content.ReadAsStreamAsync())
+                using (var fileStream = new FileStream(savePath, FileMode.Create, FileAccess.Write))
+                {
+                    await stream.CopyToAsync(fileStream);
+                }
+
+                _logger.LogInformation($"Downloaded preview to {localFileName}");
+                return $"/PreviewImages/{localFileName}";
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError($"Error downloading Missav thumbnail ({(useTor ? "Tor" : "direct")}): {ex.Message}");
+                return null;
+            }
         }
 
         public async Task<string> TryGetHanimeThumbnail(string videoUrl)
@@ -343,6 +460,8 @@ namespace Siphon.Services
                 return null;
             }
         }
+
+
 
         public string ExtractHanimeTitleFromUrl(string url)
         {
@@ -742,6 +861,7 @@ namespace Siphon.Services
                         if (trimmed.StartsWith("RULE34_USER_ID=")) _rule34UserID = trimmed.Substring(15).Trim();
                         if (trimmed.StartsWith("RULE34_API_KEY=")) _rule34APIKey = trimmed.Substring(15).Trim();
                         if (trimmed.StartsWith("REDDIT_COOKIE=")) _redditCookie = trimmed.Substring(14).Trim();
+                        if (trimmed.StartsWith("jvi_APIKEY=")) _javinfoApiKey = trimmed.Substring(11).Trim();
                     }
                 }
             }
