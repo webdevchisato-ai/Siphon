@@ -24,6 +24,9 @@ namespace Siphon
             builder.Services.AddTransient<VideoDownloader>();
             builder.Services.AddSingleton<PreviewGenerator>();
             builder.Services.AddSingleton<RetentionService>();
+            builder.Services.AddSingleton<IVideoConverterService, VideoConverterService>();
+            builder.Services.AddSingleton<ConversionManager>();
+            builder.Services.AddHostedService(sp => sp.GetRequiredService<ConversionManager>());
             // Bootstrapper MUST run before TorProxyManager
             // 1. Register SystemBootstrapper as Singleton (so we can call RestartTorAsync)
             builder.Services.AddSingleton<SystemBootstrapper>();

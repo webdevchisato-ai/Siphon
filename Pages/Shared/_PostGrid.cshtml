@@ -3,7 +3,7 @@
 
 @if (Model.ViewMode == "posts" && Model.ReturnToArtists)
 {
-    <div class="alert alert-secondary d-flex justify-content-between align-items-center mb-4 shadow-sm border-0">
+    <div class="artist-return-banner alert d-flex justify-content-between align-items-center mb-4 shadow-sm">
         <div>
             <i class="bi bi-person-circle me-2"></i> Viewing posts for artist <strong>@Model.SearchUser</strong>
         </div>
@@ -17,26 +17,29 @@
 {
     if (Model.Creators == null || Model.Creators.Count == 0)
     {
-        <div class="text-center py-5">
-            <div class="mb-3"><i class="bi bi-search text-secondary" style="font-size: 4rem;"></i></div>
-            <h4 class="fw-bold text-muted">No Artists Found</h4>
+        <div class="discovery-empty-state">
+            <div class="discovery-empty-icon"><i class="bi bi-person-lines-fill"></i></div>
+            <h4 class="fw-bold">No Artists Found</h4>
             <p class="text-muted">Try adjusting your filters.</p>
         </div>
     }
     else
     {
-        <div class="d-flex justify-content-between align-items-center mb-3">
-            <h4 class="fw-bold">Artists</h4>
-            <span class="badge bg-secondary">@Model.Creators.Count items shown</span>
+        <div class="feed-section-heading">
+            <div>
+                <div class="discovery-eyebrow">Creator directory</div>
+                <h2>Artists</h2>
+            </div>
+            <span class="discovery-count"><i class="bi bi-person-check me-1"></i>@Model.Creators.Count shown</span>
         </div>
 
-        <div class="row row-cols-1 row-cols-md-3 row-cols-lg-4 g-4">
+        <div class="discovery-grid discovery-artist-grid">
             @foreach (var creator in Model.Creators)
             {
-                <div class="col">
-                    <div class="card h-100 shadow-sm border-0 post-card"
+                <div class="discovery-grid-item">
+                    <div class="card h-100 post-card creator-card"
                          oncontextmenu="showContextMenu(event, 'artist', '@creator.OriginalUrl', this, '@creator.Id', '@creator.Service')">
-                        <div class="position-relative bg-black rounded-top overflow-hidden" style="height: 180px;">
+                        <div class="position-relative bg-black rounded-top overflow-hidden discovery-media-frame">
                             @if (!string.IsNullOrEmpty(creator.ProfileIconUrl))
                             {
                                 <img data-src="?handler=ProxyImage&url=@System.Web.HttpUtility.UrlEncode(creator.ProfileIconUrl)"
@@ -53,15 +56,15 @@
                         </div>
 
                         <div class="card-body">
-                            <small class="text-uppercase text-primary fw-bold" style="font-size: 0.7rem;">@creator.Service</small>
-                            <h6 class="card-title text-truncate fw-bold mb-1" title="@creator.Name">@creator.Name</h6>
-                            <small class="text-muted d-block mb-2 text-truncate">ID: @creator.Id</small>
+                            <small class="discovery-card-service text-truncate">@creator.Service</small>
+                            <h3 class="card-title discovery-card-title text-truncate" title="@creator.Name">@creator.Name</h3>
+                            <small class="discovery-card-subtitle d-block mb-2 text-truncate">ID: @creator.Id</small>
 
-                            <div class="d-flex justify-content-between align-items-center mt-auto">
-                                <span class="badge bg-light text-dark border">
+                            <div class="discovery-card-footer d-flex justify-content-between align-items-center">
+                                <span class="badge bg-light text-dark border creator-favorite-count">
                                     <i class="bi bi-star-fill text-warning"></i> @creator.Favorited
                                 </span>
-                                <small class="text-muted" style="font-size: 0.75rem;">
+                                <small class="discovery-card-subtitle creator-date">
                                     @if (Model.ArtistSortMode == "indexed")
                                     {
                                         <span>Idx: @creator.Indexed.ToShortDateString()</span>
@@ -83,26 +86,29 @@ else
 {
     if (Model.Posts == null || Model.Posts.Count == 0)
     {
-        <div class="text-center py-5">
-            <div class="mb-3"><i class="bi bi-search text-secondary" style="font-size: 4rem;"></i></div>
-            <h4 class="fw-bold text-muted">No Results Found</h4>
+        <div class="discovery-empty-state">
+            <div class="discovery-empty-icon"><i class="bi bi-search"></i></div>
+            <h4 class="fw-bold">No Results Found</h4>
             <p class="text-muted">Try adjusting your filters.</p>
         </div>
     }
     else
     {
-        <div class="d-flex justify-content-between align-items-center mb-3">
-            <h4 class="fw-bold">Results</h4>
-            <span class="badge bg-secondary">@Model.Posts.Count items shown</span>
+        <div class="feed-section-heading">
+            <div>
+                <div class="discovery-eyebrow">Latest matches</div>
+                <h2>Posts</h2>
+            </div>
+            <span class="discovery-count"><i class="bi bi-grid me-1"></i>@Model.Posts.Count shown</span>
         </div>
 
-        <div class="row row-cols-1 row-cols-md-3 row-cols-lg-4 g-4">
+        <div class="discovery-grid discovery-post-grid">
             @foreach (var post in Model.Posts)
             {
-                <div class="col">
-                    <div class="card h-100 shadow-sm border-0 post-card"
+                <div class="discovery-grid-item">
+                    <div class="card h-100 post-card external-post-card"
                          oncontextmenu="showContextMenu(event, 'post', '@post.OriginalUrl', this, '', '')">
-                        <div class="position-relative bg-black rounded-top overflow-hidden" style="height: 180px;">
+                        <div class="position-relative bg-black rounded-top overflow-hidden discovery-media-frame">
 
                             <div class="queued-badge">
                                 <i class="bi bi-check-circle-fill fs-1 mb-2"></i>
@@ -131,7 +137,7 @@ else
 
                             @if (post.HasVideo)
                             {
-                                <span class="position-absolute top-0 end-0 badge bg-danger m-2 shadow-sm" style="z-index: 10;">VIDEO</span>
+                                <span class="position-absolute top-0 end-0 badge bg-danger m-2 shadow-sm video-type-badge" style="z-index: 10;">VIDEO</span>
                                 <span class="duration-badge" data-duration-display style="display: @(post.VideoDuration > 0 ? "block" : "none"); z-index: 10;">
                                     @if (post.VideoDuration > 0)
                                     {
@@ -149,15 +155,15 @@ else
                         </div>
 
                         <div class="card-body">
-                            <small class="text-uppercase text-primary fw-bold" style="font-size: 0.7rem;">@post.Service</small>
-                            <h6 class="card-title text-truncate fw-bold mb-1" title="@post.Title">@post.Title</h6>
-                            <small class="text-muted d-block mb-2 text-truncate">@post.User</small>
+                            <small class="discovery-card-service text-truncate">@post.Service</small>
+                            <h3 class="card-title discovery-card-title text-truncate" title="@post.Title">@post.Title</h3>
+                            <small class="discovery-card-subtitle d-block mb-2 text-truncate">@post.User</small>
 
-                            <div class="d-flex justify-content-between align-items-center mt-auto">
-                                <span class="badge bg-light text-dark border">
+                            <div class="discovery-card-footer d-flex justify-content-between align-items-center">
+                                <span class="badge bg-light text-dark border attachment-count">
                                     <i class="bi bi-paperclip"></i> @post.AttachmentCount
                                 </span>
-                                <small class="text-muted" style="font-size: 0.75rem;">@post.Published.ToShortDateString()</small>
+                                <small class="discovery-card-subtitle post-date">@post.Published.ToShortDateString()</small>
                             </div>
                         </div>
                     </div>

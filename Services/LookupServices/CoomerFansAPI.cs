@@ -14,10 +14,15 @@ namespace Siphon.Services.LookupServices
         private readonly ILogger<CoomerFansAPI> _logger;
         private const string Domain = "coomerfans.com";
         private const string ImageDomain = "coomerfans.com";
+        private static readonly SemaphoreSlim _requestThrottle = new(1, 1);
+        private static readonly ConcurrentDictionary<string, (string html, DateTime cachedAt)> _htmlCache =
+            new(StringComparer.OrdinalIgnoreCase);
+        private static readonly HttpClient _httpClient = BuildHttpClient();
+        private static readonly TimeSpan HtmlCacheLifetime = TimeSpan.FromMinutes(2);
 
         // Pages walked per crawl call. The caller resumes from CrawlCreatorsAsync's
         // NextUrl when the user browses past the end of the cached list.
-        private const int DefaultCrawlPages = 40;
+        private const int DefaultCrawlPages = 8;
 
         // The caller advances Offset in steps of 50, so one "page" == 50 posts.
         private const int PostsPageSize = 50;
@@ -35,6 +40,11 @@ namespace Siphon.Services.LookupServices
             new(StringComparer.OrdinalIgnoreCase);
         private static readonly ConcurrentDictionary<string, (string video, string image, int count)> _postMedia =
             new(StringComparer.OrdinalIgnoreCase);
+        private static readonly ConcurrentDictionary<string, (List<PostResult> posts, DateTime cachedAt)> _postResultCache =
+            new(StringComparer.OrdinalIgnoreCase);
+        private static readonly SemaphoreSlim _postFetchGate = new(1, 1);
+        private static readonly TimeSpan PostResultCacheLifetime = TimeSpan.FromMinutes(5);
+        private const int InitialPostLimit = 20;
 
         /// <summary>
         /// Set by ScrapeCreatorPostsAsync from the creator page's own pagination links.
@@ -311,7 +321,8 @@ namespace Siphon.Services.LookupServices
         //  media info so HasVideo / FirstVideoUrl are accurate.
         // ═════════════════════════════════════════════════════════════════════════
 
-        public async Task<List<PostResult>> FetchPostsAsync(string serviceType, string searchUser, int offset)
+        public async Task<List<PostResult>> FetchPostsAsync(
+            string serviceType, string searchUser, int offset, bool enrichMedia = false)
         {
             _logger.LogInformation(
                 "[CoomerFans] ── FetchPostsAsync  service={Service} user={User} offset={Offset} ──",
@@ -323,19 +334,68 @@ namespace Siphon.Services.LookupServices
                 return new List<PostResult>();
             }
 
-            // Resolve (service, id, name). serviceType may be "all".
-            var resolved = await ResolveCreatorAsync(serviceType, searchUser);
+            var directKey = ParseDirectInput(searchUser, serviceType);
+            string normalizedProfile = directKey.id != null && directKey.service != null
+                ? $"{directKey.service.ToLowerInvariant()}/{directKey.id}"
+                : $"{serviceType.ToLowerInvariant()}/{searchUser.Trim().ToLowerInvariant()}";
+            string cacheKey = $"{normalizedProfile}|{offset}|media:{enrichMedia}";
 
-            if (resolved.name == null || resolved.id == null || resolved.service == null)
+            if (_postResultCache.TryGetValue(cacheKey, out var cached) &&
+                DateTime.UtcNow - cached.cachedAt < PostResultCacheLifetime)
             {
-                _logger.LogWarning(
-                    "[CoomerFans] Could not resolve {Service}/{User}. Paste the full profile URL " +
-                    "(https://{Domain}/u/onlyfans/365976/hannahrosse) or use \"id/name\".",
-                    serviceType, searchUser, Domain);
-                return new List<PostResult> { new() { Id = "Not Found" } };
+                _logger.LogInformation("[CoomerFans] Returning cached post result for {Key}.", cacheKey);
+                return cached.posts.Select(ClonePostResult).ToList();
             }
 
-            return await ScrapeCreatorPostsAsync(resolved.service, resolved.id, resolved.name, offset);
+            await _postFetchGate.WaitAsync();
+            try
+            {
+                // Resolve (service, id, name). serviceType may be "all".
+                var resolved = await ResolveCreatorAsync(serviceType, searchUser);
+
+                if (resolved.name == null || resolved.id == null || resolved.service == null)
+                {
+                    _logger.LogWarning(
+                        "[CoomerFans] Could not resolve {Service}/{User}. Paste the full profile URL " +
+                        "(https://{Domain}/u/onlyfans/365976/hannahrosse) or use \"id/name\".",
+                        serviceType, searchUser, Domain);
+                    return new List<PostResult> { new() { Id = "Not Found" } };
+                }
+
+                var posts = await ScrapeCreatorPostsAsync(
+                    resolved.service, resolved.id, resolved.name, offset, enrichMedia);
+                if (posts.Count > 0 && !IsFailurePost(posts[0]))
+                    _postResultCache[cacheKey] = (posts.Select(ClonePostResult).ToList(), DateTime.UtcNow);
+                return posts;
+            }
+            finally
+            {
+                _postFetchGate.Release();
+            }
+        }
+
+        private static PostResult ClonePostResult(PostResult post)
+        {
+            return new PostResult
+            {
+                Id = post.Id,
+                Title = post.Title,
+                User = post.User,
+                Service = post.Service,
+                ThumbnailUrl = post.ThumbnailUrl,
+                FirstVideoUrl = post.FirstVideoUrl,
+                OriginalUrl = post.OriginalUrl,
+                AttachmentCount = post.AttachmentCount,
+                HasVideo = post.HasVideo,
+                Published = post.Published
+            };
+        }
+
+        private static bool IsFailurePost(PostResult post)
+        {
+            return post.Id == "Not Found" ||
+                   post.Id == "End Of Posts" ||
+                   post.Id?.StartsWith("CoomerFans API Error", StringComparison.OrdinalIgnoreCase) == true;
         }
 
         // ═════════════════════════════════════════════════════════════════════════
@@ -573,7 +633,7 @@ namespace Siphon.Services.LookupServices
         // ═════════════════════════════════════════════════════════════════════════
 
         private async Task<List<PostResult>> ScrapeCreatorPostsAsync(
-            string service, string id, string name, int offset)
+            string service, string id, string name, int offset, bool enrichMedia)
         {
             int targetPageIndex = Math.Max(0, offset / PostsPageSize);
             string baseUrl = $"https://{Domain}/u/{service}/{id}/{name}";
@@ -660,8 +720,10 @@ namespace Siphon.Services.LookupServices
                     : new List<PostResult> { new() { Id = "End Of Posts" } };
             }
 
-            // Enrich each post with real media so HasVideo / FirstVideoUrl are correct.
-            await EnrichPostMediaAsync(posts, service, id);
+            posts = posts.Take(InitialPostLimit).ToList();
+
+            if (enrichMedia)
+                await EnrichPostMediaAsync(posts, service, id);
 
             return posts.OrderByDescending(x => x.Published).ToList();
         }
@@ -764,12 +826,18 @@ namespace Siphon.Services.LookupServices
 
         private async Task<(string html, HttpStatusCode status)> GetHtmlAsync(string url)
         {
+            if (TryGetCachedHtml(url, out string cachedHtml))
+                return (cachedHtml, HttpStatusCode.OK);
+
             // ── Fast path: plain HttpClient ───────────────────────────────────
             try
             {
-                using var client = BuildHttpClient();
-                var resp = await client.GetAsync(url);
-                string body = await resp.Content.ReadAsStringAsync();
+                await _requestThrottle.WaitAsync();
+                try
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(500));
+                    using var resp = await _httpClient.GetAsync(url);
+                    string body = await resp.Content.ReadAsStringAsync();
 
                 _logger.LogInformation("[CoomerFans] HttpClient {Status} | {Url} | len={Len}",
                     (int)resp.StatusCode, url, body.Length);
@@ -779,9 +847,29 @@ namespace Siphon.Services.LookupServices
 
                 // Server-rendered pages come back complete – trust anything reasonably sized.
                 if (resp.StatusCode == HttpStatusCode.OK && body.Length > 500)
+                {
+                    _htmlCache[url] = (body, DateTime.UtcNow);
                     return (body, HttpStatusCode.OK);
+                }
+
+                if (resp.StatusCode == HttpStatusCode.ServiceUnavailable)
+                {
+                    string preview = body.Length > 500 ? body[..500] : body;
+                    preview = Regex.Replace(preview, @"\s+", " ").Trim();
+                    _logger.LogWarning(
+                        "[CoomerFans] 503 details | Url={Url} | RetryAfter={RetryAfter} | Server={Server} | Body={Body}",
+                        url,
+                        resp.Headers.RetryAfter?.ToString() ?? "none",
+                        resp.Headers.TryGetValues("Server", out var servers) ? string.Join(",", servers) : "none",
+                        preview);
+                }
 
                 _logger.LogWarning("[CoomerFans] HttpClient body too small/odd – trying browser for {Url}.", url);
+                }
+                finally
+                {
+                    _requestThrottle.Release();
+                }
             }
             catch (Exception ex)
             {
@@ -809,12 +897,25 @@ namespace Siphon.Services.LookupServices
         /// </summary>
         private async Task<(string html, HttpStatusCode status)> GetHtmlSimpleAsync(string url)
         {
+            if (TryGetCachedHtml(url, out string cachedHtml))
+                return (cachedHtml, HttpStatusCode.OK);
+
             try
             {
-                using var client = BuildHttpClient();
-                var resp = await client.GetAsync(url);
-                string body = await resp.Content.ReadAsStringAsync();
-                return (body, resp.StatusCode);
+                await _requestThrottle.WaitAsync();
+                try
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(500));
+                    using var resp = await _httpClient.GetAsync(url);
+                    string body = await resp.Content.ReadAsStringAsync();
+                    if (resp.StatusCode == HttpStatusCode.OK)
+                        _htmlCache[url] = (body, DateTime.UtcNow);
+                    return (body, resp.StatusCode);
+                }
+                finally
+                {
+                    _requestThrottle.Release();
+                }
             }
             catch (Exception ex)
             {
@@ -854,8 +955,19 @@ namespace Siphon.Services.LookupServices
                 Timeout = 30_000
             });
 
+            await Task.Delay(TimeSpan.FromSeconds(7));
             string html = await page.GetContentAsync();
-            return (html, nav?.Status ?? HttpStatusCode.OK);
+
+            if (IsBrowserChallenge(html))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(8));
+                html = await page.GetContentAsync();
+            }
+
+            if (IsBrowserChallenge(html))
+                return (html, HttpStatusCode.ServiceUnavailable);
+
+            return (html, HttpStatusCode.OK);
         }
 
         // ═════════════════════════════════════════════════════════════════════════
@@ -1111,6 +1223,26 @@ namespace Siphon.Services.LookupServices
                         ? EnsureAbsolute(imgMatch.Groups["src"].Value)
                         : string.Empty;
 
+                    string firstVideo = null;
+                    int attachmentCount = 0;
+                    foreach (Match mediaMatch in Regex.Matches(block,
+                        @"(?:href|src)=""(?<url>[^""]+)""", RegexOptions.IgnoreCase))
+                    {
+                        string mediaUrl = EnsureAbsolute(WebUtility.HtmlDecode(mediaMatch.Groups["url"].Value));
+                        if (IsVideo(mediaUrl))
+                        {
+                            firstVideo ??= mediaUrl;
+                            attachmentCount++;
+                        }
+                        else if (IsImage(mediaUrl) && !mediaUrl.Contains("/istorage/", StringComparison.OrdinalIgnoreCase))
+                        {
+                            attachmentCount++;
+                        }
+                    }
+
+                    if (string.IsNullOrEmpty(thumbnail) && !string.IsNullOrEmpty(firstVideo))
+                        thumbnail = firstVideo;
+
                     string title = ExtractTitle(block) ?? $"{username} – Post {postId}";
                     DateTime pubDate = ExtractDate(block);
 
@@ -1121,10 +1253,10 @@ namespace Siphon.Services.LookupServices
                         User = userId,
                         Service = service,
                         ThumbnailUrl = thumbnail,
-                        FirstVideoUrl = null,   // filled by EnrichPostMediaAsync
+                        FirstVideoUrl = firstVideo,
                         OriginalUrl = postUrl,
-                        AttachmentCount = 1,    // refined by EnrichPostMediaAsync
-                        HasVideo = false,       // refined by EnrichPostMediaAsync
+                        AttachmentCount = Math.Max(1, attachmentCount),
+                        HasVideo = !string.IsNullOrEmpty(firstVideo),
                         Published = pubDate
                     });
                 }
@@ -1141,6 +1273,29 @@ namespace Siphon.Services.LookupServices
         // ═════════════════════════════════════════════════════════════════════════
         //  PRIVATE: Helpers
         // ═════════════════════════════════════════════════════════════════════════
+
+        private static bool IsBrowserChallenge(string html)
+        {
+            if (string.IsNullOrWhiteSpace(html)) return false;
+            return html.Contains("Checking your browser", StringComparison.OrdinalIgnoreCase) ||
+                   html.Contains("cf-chl", StringComparison.OrdinalIgnoreCase) ||
+                   html.Contains("challenge-platform", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool TryGetCachedHtml(string url, out string html)
+        {
+            if (_htmlCache.TryGetValue(url, out var cached))
+            {
+                if (DateTime.UtcNow - cached.cachedAt < HtmlCacheLifetime)
+                {
+                    html = cached.html;
+                    return true;
+                }
+                _htmlCache.TryRemove(url, out _);
+            }
+            html = null;
+            return false;
+        }
 
         private static bool LooksLikeNotFound(string html)
         {

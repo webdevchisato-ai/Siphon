@@ -9,13 +9,17 @@ namespace Siphon.Services.LegacyDownloaders.Video
         private string _path, _url;
         private DownloadJob _job;
         private readonly ILogger _logger;
+        private readonly Dictionary<string, string> _cookies;
+        private readonly TorProxyManager _proxyManager;
 
-        public Rule34VideoDownloader(string p, string u, DownloadJob job, ILogger logger)
+        public Rule34VideoDownloader(string p, string u, DownloadJob job, ILogger logger, Dictionary<string, string> cookies = null, TorProxyManager proxyManager = null)
         {
             _path = p;
             _url = u;
             _job = job;
             _logger = logger;
+            _cookies = cookies ?? new Dictionary<string, string>();
+            _proxyManager = proxyManager;
         }
 
         public async Task Download(CancellationToken token)
@@ -36,13 +40,35 @@ namespace Siphon.Services.LegacyDownloaders.Video
 
                     await new BrowserFetcher().DownloadAsync();
 
-                    browser = await Puppeteer.LaunchAsync(new LaunchOptions
+                    // Use Tor proxy if available
+                    var launchOptions = new LaunchOptions
                     {
                         Headless = true,
-                        Args = new[] { "--no-sandbox", "--proxy-server=socks5://127.0.0.1:9050" }
-                    });
+                        Args = new[] { "--no-sandbox" }
+                    };
+
+                    // Add Tor proxy if available
+                    if (_proxyManager != null)
+                    {
+                        launchOptions.Args = launchOptions.Args.Concat(new[] { "--proxy-server=socks5://127.0.0.1:9050" }).ToArray();
+                    }
+
+                    browser = await Puppeteer.LaunchAsync(launchOptions);
 
                     var page = await browser.NewPageAsync();
+
+                    // Set cookies if provided
+                    if (_cookies != null && _cookies.Count > 0)
+                    {
+                        _job.Status = "Setting cookies...";
+                        var cookieParams = new List<CookieParam>();
+                        foreach (var cookie in _cookies)
+                        {
+                            cookieParams.Add(new CookieParam { Name = cookie.Key, Value = cookie.Value, Domain = "rule34video.com", Path = "/" });
+                        }
+                        await page.SetCookieAsync(cookieParams.ToArray());
+                        _logger.LogInformation($"Attempt {attempt}: Set {_cookies.Count} cookies for rule34video.com");
+                    }
 
                     _job.Status = "Navigating to Video Page...";
                     _logger.LogInformation($"Attempt {attempt}: Navigating to {_url}");
@@ -64,8 +90,12 @@ namespace Siphon.Services.LegacyDownloaders.Video
 
                     _job.Status = "Finding highest resolution...";
 
-                    // Find all download links in the wrap div
-                    var links = await page.QuerySelectorAllAsync(".row_spacer .wrap a.tag_item");
+                    // Click the download button to open the menu
+                    await page.ClickAsync("button[data-sheet='download']");
+                    await page.WaitForSelectorAsync(".vp-sheet.is-open", new WaitForSelectorOptions { Timeout = 5000 }).WaitAsync(token);
+
+                    // Find all download links in the download sheet
+                    var links = await page.QuerySelectorAllAsync(".vp-sheet.is-open .vp-sheet__item a");
                     if (links.Length == 0) throw new Exception("No download links found on page.");
 
                     string bestUrl = null;

@@ -31,9 +31,9 @@ namespace Siphon.Services
 
                 Task.Run(async () =>
                 {
+                    await _semaphore.WaitAsync();
                     try
                     {
-                        await _semaphore.WaitAsync();
                         await GenerateAssets(videoPath);
                     }
                     finally
@@ -64,7 +64,7 @@ namespace Siphon.Services
                 {
                     string seekTime = (duration > 1.1) ? "00:00:01" : "00:00:00";
 
-                    await RunFfmpeg($"-y -ss {seekTime} -i \"{videoPath}\" -frames:v 1 -q:v 5 \"{thumbPath}\"");
+                    await RunFfmpeg($"-y -ss {seekTime} -i \"{videoPath}\" -frames:v 1 -q:v 5 -f image2 -update 1", thumbPath);
                 }
 
                 // 2. Generate Preview Video
@@ -84,10 +84,9 @@ namespace Siphon.Services
                         sb.Append($"-ss {t3} -t 3 -i \"{videoPath}\" ");
 
                         sb.Append("-filter_complex \"[0:v][1:v][2:v]concat=n=3:v=1:a=0,scale=320:-2[v]\" ");
-                        sb.Append("-map \"[v]\" -c:v libx264 -preset ultrafast -crf 28 -an ");
-                        sb.Append($"\"{previewPath}\"");
+                        sb.Append("-map \"[v]\" -c:v libx264 -preset ultrafast -crf 28 -an -f mp4");
 
-                        await RunFfmpeg(sb.ToString());
+                        await RunFfmpeg(sb.ToString(), previewPath);
                     }
                     else if (duration > 0)
                     {
@@ -96,10 +95,9 @@ namespace Siphon.Services
                         var sb = new StringBuilder();
                         sb.Append($"-y -i \"{videoPath}\" ");
                         sb.Append("-vf \"scale=320:-2\" ");
-                        sb.Append("-c:v libx264 -preset ultrafast -crf 28 -an ");
-                        sb.Append($"\"{previewPath}\"");
+                        sb.Append("-c:v libx264 -preset ultrafast -crf 28 -an -f mp4");
 
-                        await RunFfmpeg(sb.ToString());
+                        await RunFfmpeg(sb.ToString(), previewPath);
                     }
                 }
 
@@ -148,7 +146,7 @@ namespace Siphon.Services
                     // -ac 1 mixes to mono
                     // -ar sets sample rate
                     // -f s16le outputs raw 16-bit PCM samples
-                    Arguments = $"-i \"{videoPath}\" -map 0:a -ac 1 -ar {sampleRate} -f s16le -",
+                    Arguments = $"-nostdin -v error -i \"{videoPath}\" -map 0:a -ac 1 -ar {sampleRate} -f s16le -",
                     RedirectStandardOutput = true,
                     UseShellExecute = false,
                     CreateNoWindow = true,
@@ -158,10 +156,14 @@ namespace Siphon.Services
                 using var process = new Process { StartInfo = startInfo };
                 process.Start();
 
+                // Drain stderr at the same time, otherwise ffmpeg can block on a full pipe
+                var errorTask = process.StandardError.ReadToEndAsync();
+
                 // Read the raw stream
                 using var ms = new MemoryStream();
                 await process.StandardOutput.BaseStream.CopyToAsync(ms);
                 await process.WaitForExitAsync();
+                await errorTask;
 
                 byte[] rawData = ms.ToArray();
 
@@ -213,18 +215,52 @@ namespace Siphon.Services
             }
         }
 
-        private async Task RunFfmpeg(string args)
+        private async Task RunFfmpeg(string args, string outputPath)
         {
-            var p = Process.Start(new ProcessStartInfo
+            // Write to a temp file first, so a half finished preview is never treated as complete
+            string tempPath = outputPath + ".generating";
+
+            using var p = Process.Start(new ProcessStartInfo
             {
                 FileName = "ffmpeg",
-                Arguments = args,
+                Arguments = $"-nostdin -v error {args} \"{tempPath}\"",
                 CreateNoWindow = true,
                 UseShellExecute = false,
                 RedirectStandardError = true
             });
 
-            await p.WaitForExitAsync();
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+
+                // Drain stderr while waiting, otherwise ffmpeg can block on a full pipe
+                var errorTask = p.StandardError.ReadToEndAsync();
+
+                try
+                {
+                    await p.WaitForExitAsync(timeout.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    p.Kill(true);
+                    throw new TimeoutException("ffmpeg timed out");
+                }
+
+                string errors = await errorTask;
+
+                if (p.ExitCode == 0 && File.Exists(tempPath))
+                {
+                    File.Move(tempPath, outputPath, true);
+                }
+                else
+                {
+                    _logger.LogWarning($"[Preview] ffmpeg failed for {Path.GetFileName(outputPath)}: {errors}");
+                }
+            }
+            finally
+            {
+                File.Delete(tempPath);
+            }
         }
 
         private async Task<double> GetVideoDuration(string videoPath)

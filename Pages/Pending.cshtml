@@ -1,7 +1,10 @@
 ﻿@page
 @model Siphon.Pages.PendingModel
+@using Siphon.Pages
+@using Siphon.Services
 @{
     ViewData["Title"] = "Pending Approval";
+    string activeTab = Request.Query["tab"] == "files" ? "files" : "queue";
 }
 
 <style>
@@ -25,163 +28,509 @@
         min-width: 2px;
         transition: height 0.2s;
     }
+
+    .convert-overlay {
+        position: absolute;
+        inset: 0;
+        z-index: 8;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 0 1.5rem;
+        background: rgba(0,0,0,0.8);
+        color: #fff;
+    }
+
+    .file-name-cell {
+        max-width: 420px;
+        word-break: break-all;
+    }
 </style>
 
 <div class="container-fluid py-4">
     <div class="d-flex justify-content-between align-items-center mb-4">
         <div>
             <h2 class="fw-bold mb-0"><i class="bi bi-hourglass-split text-primary"></i> Pending Approval</h2>
-            <small class="text-muted">Review downloaded content before aproving.</small>
+            <small class="text-muted">Review downloaded content before approving.</small>
         </div>
         <a asp-page="/Downloader" class="btn btn-outline-secondary">
             <i class="bi bi-arrow-left"></i> Back to Downloader
         </a>
     </div>
 
-    @if (Model.Files.Count == 0)
+    @if (!string.IsNullOrEmpty(Model.Message))
     {
-        <div class="text-center py-5 mt-5">
-            <div class="mb-3">
-                <i class="bi bi-check-circle-fill text-success" style="font-size: 4rem;"></i>
-            </div>
-            <h3 class="fw-bold">All Caught Up!</h3>
-            <p class="text-muted">No pending files waiting for approval.</p>
-            <a asp-page="/Downloader" class="btn btn-primary mt-3">
-                <i class="bi bi-plus-lg"></i> Add More Downloads
-            </a>
+        <div class="alert alert-info alert-dismissible fade show" role="alert">
+            @Model.Message
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
         </div>
     }
-    else
+
+    @if (Model.Jobs.Count > 0)
     {
-        <div class="row row-cols-1 row-cols-md-2 row-cols-lg-3 row-cols-xl-4 g-4">
-            @foreach (var file in Model.Files)
+        <div class="card shadow-sm border-0 mb-4">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span class="fw-bold"><i class="bi bi-arrow-repeat"></i> Conversions</span>
+                @if (Model.Jobs.Any(j => !j.IsActive))
+                {
+                    <form method="post">
+                        <input type="hidden" name="tab" class="current-tab" value="@activeTab" />
+                        <button type="submit" asp-page-handler="ClearConversions" class="btn btn-sm btn-outline-secondary">Clear finished</button>
+                    </form>
+                }
+            </div>
+            <ul class="list-group list-group-flush" style="max-height: 320px; overflow-y: auto;">
+                @foreach (var job in Model.Jobs)
+                {
+                    string barClass = job.State switch
+                    {
+                        ConversionState.Completed => "bg-success",
+                        ConversionState.Failed => "bg-danger",
+                        ConversionState.Cancelled => "bg-secondary",
+                        ConversionState.Converting => "progress-bar-striped progress-bar-animated",
+                        _ => "bg-secondary"
+                    };
+                    int width = job.State == ConversionState.Failed || job.State == ConversionState.Cancelled ? 100 : job.Percentage;
+
+                    <li class="list-group-item" data-job-id="@job.Id">
+                        <div class="d-flex justify-content-between align-items-center gap-3 mb-1">
+                            <span class="text-truncate fw-bold small" title="@job.FileName">@job.FileName</span>
+                            <form method="post" class="flex-shrink-0">
+                                <input type="hidden" name="id" value="@job.Id" />
+                                <input type="hidden" name="tab" class="current-tab" value="@activeTab" />
+                                @if (job.IsActive)
+                                {
+                                    <button type="submit" asp-page-handler="CancelConversion" class="btn btn-sm btn-outline-danger">Cancel</button>
+                                }
+                                else if (job.State != ConversionState.Completed)
+                                {
+                                    <button type="submit" asp-page-handler="RetryConversion" class="btn btn-sm btn-outline-primary">Retry</button>
+                                }
+                            </form>
+                        </div>
+                        <div class="progress" style="height: 18px;">
+                            <div class="progress-bar @barClass job-bar" role="progressbar" style="width: @(width)%;">
+                                <span class="job-percent">@(job.Percentage)%</span>
+                            </div>
+                        </div>
+                        <div class="d-flex justify-content-between small text-muted mt-1">
+                            <span class="job-status">@job.Status</span>
+                            <span class="job-remaining">@PendingModel.FormatRemaining(job.Remaining)</span>
+                        </div>
+                        @if (job.Error != null)
+                        {
+                            <div class="small text-danger text-break">@job.Error</div>
+                        }
+                    </li>
+                }
+            </ul>
+        </div>
+    }
+
+    <ul class="nav nav-tabs mb-4" role="tablist">
+        <li class="nav-item" role="presentation">
+            <button class="nav-link @(activeTab == "queue" ? "active" : "")" data-bs-toggle="tab" data-bs-target="#tab-queue" data-tab="queue" type="button" role="tab">
+                <i class="bi bi-hourglass-split"></i> Pending Queue <span class="badge bg-secondary">@Model.Files.Count</span>
+            </button>
+        </li>
+        <li class="nav-item" role="presentation">
+            <button class="nav-link @(activeTab == "files" ? "active" : "")" data-bs-toggle="tab" data-bs-target="#tab-files" data-tab="files" type="button" role="tab">
+                <i class="bi bi-folder2-open"></i> All Files <span class="badge bg-secondary">@Model.AllFiles.Count</span>
+            </button>
+        </li>
+    </ul>
+
+    <div class="tab-content">
+        <div class="tab-pane fade @(activeTab == "queue" ? "show active" : "")" id="tab-queue" role="tabpanel">
+            @if (Model.Files.Count == 0)
             {
-                <div class="col">
-                    <div class="card h-100 shadow-sm border-0">
-                        <div class="position-relative bg-black rounded-top overflow-hidden" style="padding-top: 56.25%;">
+                <div class="text-center py-5 mt-5">
+                    <div class="mb-3">
+                        <i class="bi bi-check-circle-fill text-success" style="font-size: 4rem;"></i>
+                    </div>
+                    <h3 class="fw-bold">All Caught Up!</h3>
+                    <p class="text-muted">No pending files waiting for approval.</p>
+                    <a asp-page="/Downloader" class="btn btn-primary mt-3">
+                        <i class="bi bi-plus-lg"></i> Add More Downloads
+                    </a>
+                </div>
+            }
+            else
+            {
+                <div class="row row-cols-1 row-cols-md-2 row-cols-lg-3 row-cols-xl-4 g-4">
+                    @foreach (var file in Model.Files)
+                    {
+                        <div class="col">
+                            <div class="card h-100 shadow-sm border-0">
+                                <div class="position-relative bg-black rounded-top overflow-hidden" style="padding-top: 56.25%;">
 
-                            @if (!file.IsProcessing)
-                            {
-                                <a href="@file.OriginalVideoUrl"
-                                   download="@file.Name"
-                                   class="position-absolute top-0 end-0 btn btn-sm btn-dark m-2 opacity-75"
-                                   title="Download"
-                                   style="z-index: 10;">
-                                    <i class="bi bi-download text-white"></i>
-                                </a>
-                            }
-
-                            @if (file.IsProcessing)
-                            {
-                                <div class="position-absolute top-0 start-0 w-100 h-100 d-flex flex-column align-items-center justify-content-center bg-dark text-white">
-                                    <div class="spinner-border text-light mb-2" role="status"></div>
-                                    <small>Generating Preview...</small>
-                                    <script>setTimeout(() => window.location.reload(), 3000);</script>
-                                </div>
-                            }
-                            else
-                            {
-                                <video class="position-absolute top-0 start-0 w-100 h-100"
-                                       src="@file.PreviewVideoUrl"
-                                       poster="@file.ThumbPath"
-                                       muted
-                                       loop
-                                       preload="none"
-                                       onmouseover="this.play()"
-                                       onmouseout="this.pause();"
-                                       onerror="this.src='@file.OriginalVideoUrl'"
-                                       style="object-fit: cover; cursor: pointer;">
-                                </video>
-
-                                <span class="position-absolute bottom-0 end-0 badge bg-dark m-2 opacity-75">
-                                    <i class="bi bi-play-fill"></i> Hover
-                                </span>
-                            }
-
-                            @if (file.VolumeData != null && file.VolumeData.Count > 0)
-                            {
-                                <div class="heatmap-container">
-                                    @foreach (var val in file.VolumeData)
+                                    @if (!file.IsProcessing && file.Conversion == null)
                                     {
-                                        // Calculate Color based on intensity
-                                        // Low (0-30) = Blue/Teal (Talking)
-                                        // Mid (30-60) = Green/Yellow (Movement)
-                                        // High (60+) = Red/Orange (Loud Action)
-                                        string colorClass = val > 60 ? "#ff4d4d" : (val > 30 ? "#ffd700" : "#00bfff");
+                                        <a href="@file.OriginalVideoUrl"
+                                           download="@file.Name"
+                                           class="position-absolute top-0 end-0 btn btn-sm btn-dark m-2 opacity-75"
+                                           title="Download"
+                                           style="z-index: 10;">
+                                            <i class="bi bi-download text-white"></i>
+                                        </a>
+                                    }
 
-                                        <div class="heatmap-bar"
-                                             style="height: @(val)%; background-color: @colorClass; box-shadow: 0 0 4px @colorClass;">
+                                    @if (file.Conversion != null)
+                                    {
+                                        <div class="convert-overlay" data-job-id="@file.Conversion.Id">
+                                            <small class="job-status mb-2">@file.Conversion.Status</small>
+                                            <div class="progress w-100" style="height: 18px;">
+                                                <div class="progress-bar progress-bar-striped progress-bar-animated job-bar" role="progressbar" style="width: @(file.Conversion.Percentage)%;">
+                                                    <span class="job-percent">@(file.Conversion.Percentage)%</span>
+                                                </div>
+                                            </div>
+                                            <small class="job-remaining mt-2">@PendingModel.FormatRemaining(file.Conversion.Remaining)</small>
+                                        </div>
+                                    }
+                                    else if (file.IsProcessing)
+                                    {
+                                        <div class="position-absolute top-0 start-0 w-100 h-100 d-flex flex-column align-items-center justify-content-center bg-dark text-white">
+                                            <div class="spinner-border text-light mb-2" role="status"></div>
+                                            <small>Generating Preview...</small>
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        <video class="position-absolute top-0 start-0 w-100 h-100"
+                                               src="@file.PreviewVideoUrl"
+                                               poster="@file.ThumbPath"
+                                               muted
+                                               loop
+                                               preload="none"
+                                               data-original="@file.OriginalVideoUrl"
+                                               onmouseover="this.play()"
+                                               onmouseout="this.pause();"
+                                               onerror="this.onerror=null; this.src=this.dataset.original;"
+                                               style="object-fit: cover; cursor: pointer;">
+                                        </video>
+
+                                        <span class="position-absolute bottom-0 end-0 badge bg-dark m-2 opacity-75">
+                                            <i class="bi bi-play-fill"></i> Hover
+                                        </span>
+                                    }
+
+                                    @if (file.Conversion == null && file.VolumeData != null && file.VolumeData.Count > 0)
+                                    {
+                                        <div class="heatmap-container">
+                                            @foreach (var val in file.VolumeData)
+                                            {
+                                                // Calculate Color based on intensity
+                                                // Low (0-30) = Blue/Teal (Talking)
+                                                // Mid (30-60) = Green/Yellow (Movement)
+                                                // High (60+) = Red/Orange (Loud Action)
+                                                string colorClass = val > 60 ? "#ff4d4d" : (val > 30 ? "#ffd700" : "#00bfff");
+
+                                                <div class="heatmap-bar"
+                                                     style="height: @(val)%; background-color: @colorClass; box-shadow: 0 0 4px @colorClass;">
+                                                </div>
+                                            }
                                         </div>
                                     }
                                 </div>
-                            }
-                        </div>
 
-                        <div class="card-body">
-                            <h6 class="card-title text-truncate fw-bold mb-3" title="@file.Name">
-                                @file.Name
-                            </h6>
-                            <div class="mb-2">
-                                <span class="badge rounded-pill bg-dark-subtle text-dark border">
-                                    <i class="bi bi-play-circle-fill me-1"></i>
-                                    @TimeSpan.FromSeconds(file.videoLenghtSeconds).ToString(file.videoLenghtSeconds >= 3600 ? @"hh\:mm\:ss" : @"mm\:ss")
-                                </span>
-                            </div>
-                            <div class="d-flex align-items-center mb-3 text-secondary"
-                                 style="cursor: pointer;"
-                                 title="Click to copy URL"
-                                 onclick="navigator.clipboard.writeText('@file.downloadedURL'); this.querySelector('span').innerText = 'Copied!'; setTimeout(() => this.querySelector('span').innerText = '@file.downloadedURL', 2000);">
+                                <div class="card-body">
+                                    <h6 class="card-title text-truncate fw-bold mb-3" title="@file.Name">
+                                        @file.Name
+                                    </h6>
+                                    <div class="mb-2">
+                                        <span class="badge rounded-pill bg-dark-subtle text-dark border">
+                                            <i class="bi bi-play-circle-fill me-1"></i>
+                                            @TimeSpan.FromSeconds(file.videoLenghtSeconds).ToString(file.videoLenghtSeconds >= 3600 ? @"hh\:mm\:ss" : @"mm\:ss")
+                                        </span>
+                                    </div>
+                                    <div class="d-flex align-items-center mb-3 text-secondary copy-url"
+                                         style="cursor: pointer;"
+                                         title="Click to copy URL"
+                                         data-url="@file.downloadedURL">
 
-                                <i class="bi bi-link-45deg fs-5 me-2"></i>
-                                <span class="text-truncate fw-bold small">@file.downloadedURL</span>
-                            </div>
+                                        <i class="bi bi-link-45deg fs-5 me-2"></i>
+                                        <span class="text-truncate fw-bold small">@file.downloadedURL</span>
+                                    </div>
 
-                            <div class="d-grid gap-2">
-                                @if (file.IsProcessing)
-                                {
-                                    <button class="btn btn-secondary disabled">Processing...</button>
-                                }
-                                else
-                                {
-                                    <form method="post" class="d-flex gap-2">
-                                        <input type="hidden" name="fileName" value="@file.Name" onsubmit="this.closest('.col').style.display='none'; setTimeout(function(){ location.reload(); }, 1000);" />
-
-                                        @if (Model.ApprovalDirectories.Count > 1)
+                                    <div class="d-grid gap-2">
+                                        @if (file.Conversion != null)
                                         {
-                                            <div class="btn-group flex-grow-1">
-                                                <button type="button" class="btn btn-success dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false">
-                                                    <i class="bi bi-check-lg"></i> Approve
-                                                </button>
-                                                <ul class="dropdown-menu w-100">
-                                                    @foreach (var dir in Model.ApprovalDirectories)
-                                                    {
-                                                        <li>
-                                                            <button type="submit" asp-page-handler="Approve" name="targetDir" value="@dir" class="dropdown-item d-flex align-items-center gap-2">
-                                                                <i class="bi bi-folder2-open text-warning"></i>
-                                                                <span>@dir.Replace("Extra_Approved/", "")</span>
-                                                            </button>
-                                                        </li>
-                                                    }
-                                                </ul>
-                                            </div>
+                                            <button class="btn btn-secondary disabled">Converting...</button>
+                                        }
+                                        else if (file.IsProcessing)
+                                        {
+                                            <button class="btn btn-secondary disabled">Processing...</button>
                                         }
                                         else
                                         {
-                                            <button type="submit" asp-page-handler="Approve" name="targetDir" value="Approved" class="btn btn-success flex-grow-1">
-                                                <i class="bi bi-check-lg"></i> Approve
-                                            </button>
-                                        }
+                                            <form method="post" class="d-flex gap-2">
+                                                <input type="hidden" name="fileName" value="@file.Name" />
+                                                <input type="hidden" name="files" value="@file.Name" />
 
-                                        <button type="submit" asp-page-handler="Deny" class="btn btn-outline-danger" title="Deny / Delete Permanently">
-                                            <i class="bi bi-trash"></i>
-                                        </button>
-                                    </form>
-                                }
+                                                @if (Model.ApprovalDirectories.Count > 1)
+                                                {
+                                                    <div class="btn-group flex-grow-1">
+                                                        <button type="button" class="btn btn-success dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false">
+                                                            <i class="bi bi-check-lg"></i> Approve
+                                                        </button>
+                                                        <ul class="dropdown-menu w-100">
+                                                            @foreach (var dir in Model.ApprovalDirectories)
+                                                            {
+                                                                <li>
+                                                                    <button type="submit" asp-page-handler="Approve" name="targetDir" value="@dir" class="dropdown-item d-flex align-items-center gap-2">
+                                                                        <i class="bi bi-folder2-open text-warning"></i>
+                                                                        <span>@dir.Replace("Extra_Approved/", "")</span>
+                                                                    </button>
+                                                                </li>
+                                                            }
+                                                        </ul>
+                                                    </div>
+                                                }
+                                                else
+                                                {
+                                                    <button type="submit" asp-page-handler="Approve" name="targetDir" value="Approved" class="btn btn-success flex-grow-1">
+                                                        <i class="bi bi-check-lg"></i> Approve
+                                                    </button>
+                                                }
+
+                                                <button type="submit" asp-page-handler="ConvertFiles" class="btn btn-outline-primary" title="Convert to MP4">
+                                                    <i class="bi bi-arrow-repeat"></i>
+                                                </button>
+
+                                                <button type="submit" asp-page-handler="Deny" class="btn btn-outline-danger" title="Deny / Delete Permanently">
+                                                    <i class="bi bi-trash"></i>
+                                                </button>
+                                            </form>
+                                        }
+                                    </div>
+                                </div>
                             </div>
                         </div>
-                    </div>
+                    }
                 </div>
             }
         </div>
-    }
+
+        <div class="tab-pane fade @(activeTab == "files" ? "show active" : "")" id="tab-files" role="tabpanel">
+            <form method="post" id="bulkForm" class="d-flex flex-wrap align-items-center gap-2 mb-3">
+                <input type="hidden" name="tab" value="files" />
+
+                <span class="fw-bold me-1"><span id="selectedCount">0</span> selected</span>
+                <button type="submit" asp-page-handler="DownloadFiles" class="btn btn-sm btn-primary needs-selection">
+                    <i class="bi bi-download"></i> Download
+                </button>
+                <button type="submit" asp-page-handler="ConvertFiles" class="btn btn-sm btn-warning needs-selection">
+                    <i class="bi bi-arrow-repeat"></i> Convert
+                </button>
+                <button type="submit" asp-page-handler="DeleteFiles" class="btn btn-sm btn-danger needs-selection" data-confirm="Permanently delete the selected files?">
+                    <i class="bi bi-trash"></i> Delete
+                </button>
+
+                <div class="vr mx-2"></div>
+
+                <button type="submit" asp-page-handler="DownloadFiles" name="all" value="true" class="btn btn-sm btn-outline-primary">
+                    <i class="bi bi-file-earmark-zip"></i> Download All
+                </button>
+                <button type="submit" asp-page-handler="ConvertFiles" name="all" value="true" class="btn btn-sm btn-outline-warning" data-confirm="Convert every video in the pending folder?">
+                    <i class="bi bi-arrow-repeat"></i> Convert All
+                </button>
+                <button type="submit" asp-page-handler="DeleteFiles" name="all" value="true" class="btn btn-sm btn-outline-danger" data-confirm="Permanently delete ALL files in the pending folder?">
+                    <i class="bi bi-trash"></i> Delete All
+                </button>
+
+                <div class="ms-auto d-flex gap-3">
+                    <div class="form-check form-switch" title="Re-encode even if the video is already H.264">
+                        <input class="form-check-input" type="checkbox" name="force" value="true" id="forceReencode" />
+                        <label class="form-check-label small" for="forceReencode">Force re-encode</label>
+                    </div>
+                    <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" id="showHelpers" checked />
+                        <label class="form-check-label small" for="showHelpers">Show preview/data files</label>
+                    </div>
+                </div>
+            </form>
+
+            @if (Model.AllFiles.Count == 0)
+            {
+                <p class="text-muted text-center py-5">The pending folder is empty.</p>
+            }
+            else
+            {
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle">
+                        <thead>
+                            <tr>
+                                <th style="width: 40px;"><input type="checkbox" class="form-check-input" id="selectAll" /></th>
+                                <th>Name</th>
+                                <th>Type</th>
+                                <th>Size</th>
+                                <th>Modified</th>
+                                <th class="text-end">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var entry in Model.AllFiles)
+                            {
+                                <tr class="file-row" data-helper="@(entry.IsHelper ? "1" : "0")">
+                                    <td><input type="checkbox" class="form-check-input file-check" name="files" value="@entry.Name" form="bulkForm" /></td>
+                                    <td class="file-name-cell">
+                                        @entry.Name
+                                        @if (entry.Conversion != null)
+                                        {
+                                            <div data-job-id="@entry.Conversion.Id" class="mt-1">
+                                                <div class="progress" style="height: 14px;">
+                                                    <div class="progress-bar progress-bar-striped progress-bar-animated job-bar" role="progressbar" style="width: @(entry.Conversion.Percentage)%;">
+                                                        <span class="job-percent">@(entry.Conversion.Percentage)%</span>
+                                                    </div>
+                                                </div>
+                                                <small class="text-muted job-status">@entry.Conversion.Status</small>
+                                            </div>
+                                        }
+                                    </td>
+                                    <td><span class="badge @(entry.Type == PendingEntryType.Video ? "bg-primary" : "bg-secondary")">@entry.Type</span></td>
+                                    <td class="text-nowrap">@entry.SizeText</td>
+                                    <td class="text-nowrap">@entry.Modified.ToString("dd/MM/yyyy HH:mm")</td>
+                                    <td class="text-end text-nowrap">
+                                        <form method="post" class="d-inline">
+                                            <input type="hidden" name="files" value="@entry.Name" />
+                                            <input type="hidden" name="tab" value="files" />
+                                            @if (entry.Type != PendingEntryType.Temporary)
+                                            {
+                                                <a asp-page="/Pending" asp-page-handler="Download" asp-route-fileName="@entry.Name" class="btn btn-sm btn-outline-primary" title="Download">
+                                                    <i class="bi bi-download"></i>
+                                                </a>
+                                            }
+                                            @if (entry.Type == PendingEntryType.Video && entry.Conversion == null)
+                                            {
+                                                <button type="submit" asp-page-handler="ConvertFiles" class="btn btn-sm btn-outline-warning" title="Convert to MP4">
+                                                    <i class="bi bi-arrow-repeat"></i>
+                                                </button>
+                                            }
+                                            @if (entry.Conversion == null)
+                                            {
+                                                <button type="submit" asp-page-handler="DeleteFiles" class="btn btn-sm btn-outline-danger" title="Delete" data-confirm="Permanently delete this file?">
+                                                    <i class="bi bi-trash"></i>
+                                                </button>
+                                            }
+                                        </form>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </div>
+    </div>
 </div>
+
+<script>
+    (function() {
+        const signature = '@Model.Signature';
+        const statusUrl = '@Url.Page("/Pending", "Status")';
+        const checks = Array.from(document.querySelectorAll('.file-check'));
+        const selectAll = document.getElementById('selectAll');
+        const showHelpers = document.getElementById('showHelpers');
+        const force = document.getElementById('forceReencode');
+
+        // Storage can be unavailable, so every access is guarded
+        function save(key, value) { try { sessionStorage.setItem(key, JSON.stringify(value)); } catch { } }
+        function load(key, fallback) { try { return JSON.parse(sessionStorage.getItem(key)) ?? fallback; } catch { return fallback; } }
+
+        function visibleChecks() { return checks.filter(c => !c.closest('tr').hidden); }
+
+        function updateSelection() {
+            const selected = checks.filter(c => c.checked);
+            document.getElementById('selectedCount').innerText = selected.length;
+            document.querySelectorAll('.needs-selection').forEach(b => b.disabled = selected.length === 0);
+            if (selectAll) {
+                const visible = visibleChecks();
+                selectAll.checked = visible.length > 0 && visible.every(c => c.checked);
+                selectAll.indeterminate = !selectAll.checked && selected.length > 0;
+            }
+            save('pendingSelection', selected.map(c => c.value));
+        }
+
+        function applyHelperFilter() {
+            document.querySelectorAll('.file-row').forEach(row => {
+                row.hidden = !showHelpers.checked && row.dataset.helper === '1';
+                if (row.hidden) row.querySelector('.file-check').checked = false;
+            });
+            save('pendingShowHelpers', showHelpers.checked);
+            updateSelection();
+        }
+
+        // Restore the selection after an automatic reload
+        const previous = new Set(load('pendingSelection', []));
+        checks.forEach(c => { c.checked = previous.has(c.value); c.addEventListener('change', updateSelection); });
+        showHelpers.checked = load('pendingShowHelpers', true);
+        showHelpers.addEventListener('change', applyHelperFilter);
+        force.checked = load('pendingForce', false);
+        force.addEventListener('change', () => save('pendingForce', force.checked));
+        if (selectAll) {
+            selectAll.addEventListener('change', () => {
+                visibleChecks().forEach(c => c.checked = selectAll.checked);
+                updateSelection();
+            });
+        }
+        applyHelperFilter();
+
+        // Keep the current tab across reloads and form posts
+        document.querySelectorAll('[data-tab]').forEach(button => {
+            button.addEventListener('shown.bs.tab', () => {
+                const url = new URL(window.location.href);
+                url.searchParams.set('tab', button.dataset.tab);
+                history.replaceState(null, '', url);
+                document.querySelectorAll('.current-tab').forEach(i => i.value = button.dataset.tab);
+            });
+        });
+
+        document.querySelectorAll('[data-confirm]').forEach(button => {
+            button.addEventListener('click', e => { if (!confirm(button.dataset.confirm)) e.preventDefault(); });
+        });
+
+        document.querySelectorAll('.copy-url').forEach(element => {
+            element.addEventListener('click', () => {
+                const url = element.dataset.url;
+                if (!url) return;
+                const span = element.querySelector('span');
+                navigator.clipboard.writeText(url);
+                span.innerText = 'Copied!';
+                setTimeout(() => span.innerText = url, 2000);
+            });
+        });
+
+        async function poll() {
+            let delay = 5000;
+            try {
+                const response = await fetch(statusUrl, { cache: 'no-store' });
+                if (response.ok) {
+                    const data = await response.json();
+
+                    data.jobs.forEach(job => {
+                        document.querySelectorAll('[data-job-id="' + job.id + '"]').forEach(element => {
+                            const set = (selector, text) => { const t = element.querySelector(selector); if (t) t.innerText = text; };
+                            if (job.state === 'Queued' || job.state === 'Converting') {
+                                element.querySelector('.job-bar').style.width = job.percentage + '%';
+                                set('.job-percent', job.percentage + '%');
+                                set('.job-status', job.status);
+                                set('.job-remaining', job.remaining);
+                                delay = 1500;
+                            }
+                        });
+                    });
+
+                    // Don't reload while a menu is open
+                    if (data.signature !== signature && !document.querySelector('.dropdown-menu.show')) {
+                        window.location.reload();
+                        return;
+                    }
+                }
+            } catch { }
+            setTimeout(poll, delay);
+        }
+
+        setTimeout(poll, 1500);
+    })();
+</script>

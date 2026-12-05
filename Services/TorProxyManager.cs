@@ -6,8 +6,9 @@ namespace Siphon.Services
     public class TorProxyManager : IHostedService
     {
         private readonly ILogger<TorProxyManager> _logger;
-        private readonly SystemBootstrapper _bootstrapper; // Injected dependency
-        private const string TorProxyAddress = "socks5://127.0.0.1:9050";
+        private readonly SystemBootstrapper _bootstrapper;
+        private readonly SemaphoreSlim _rotationGate = new(1, 1);
+        public const string TorProxyAddress = "socks5://127.0.0.1:9050";
 
         public string CurrentIp { get; private set; } = "Initializing...";
         public string CurrentCountry { get; private set; } = "Unknown";
@@ -30,30 +31,66 @@ namespace Siphon.Services
 
         public async Task RebuildCircuitAsync()
         {
-            if (IsRotating) return;
-
+            await _rotationGate.WaitAsync();
             IsRotating = true;
-            CurrentIp = "Restarting Service...";
+            CurrentIp = "Restarting Tor...";
             CurrentCountry = "Pending...";
 
             try
             {
-                await _bootstrapper.RestartTorAsync();
-                await EnsureNonUkIp(CancellationToken.None);
+                await RestartAndVerifyAsync(CancellationToken.None, 3);
             }
             finally
             {
                 IsRotating = false;
+                _rotationGate.Release();
             }
         }
 
         private async Task EnsureNonUkIp(CancellationToken token)
         {
-            bool isUk = true;
+            await _rotationGate.WaitAsync(token);
             IsRotating = true;
 
-            while (isUk && !token.IsCancellationRequested)
+            try
             {
+                for (int attempt = 1; attempt <= 3 && !token.IsCancellationRequested; attempt++)
+                {
+                    bool verified = await EnsureNonUkIpCore(token);
+                    if (verified)
+                        return;
+
+                    if (attempt < 3)
+                    {
+                        await _bootstrapper.RestartTorAsync();
+                        await Task.Delay(TimeSpan.FromSeconds(2), token);
+                    }
+                }
+            }
+            finally
+            {
+                IsRotating = false;
+                _rotationGate.Release();
+            }
+        }
+
+        private async Task RestartAndVerifyAsync(CancellationToken token, int maxAttempts)
+        {
+            for (int attempt = 1; attempt <= maxAttempts && !token.IsCancellationRequested; attempt++)
+            {
+                await _bootstrapper.RestartTorAsync();
+
+                bool verified = await EnsureNonUkIpCore(token);
+                if (verified)
+                    return;
+
+                if (attempt < maxAttempts)
+                    await Task.Delay(TimeSpan.FromSeconds(2), token);
+            }
+        }
+
+        private async Task<bool> EnsureNonUkIpCore(CancellationToken token)
+        {
                 try
                 {
                     var proxy = new WebProxy(TorProxyAddress);
@@ -75,28 +112,22 @@ namespace Siphon.Services
                     {
                         CurrentIp = queryIp;
                         CurrentCountry = $"{countryCode} (Blocked)";
-                        _logger.LogWarning("UK IP Detected! Restarting Tor Service...");
+                        _logger.LogWarning("UK IP Detected! A new Tor circuit will be requested.");
+                        return false;
+                    }
 
-                        await _bootstrapper.RestartTorAsync();
-                    }
-                    else
-                    {
-                        CurrentIp = queryIp;
-                        CurrentCountry = countryCode;
-                        _logger.LogInformation("Tor Connection Established with Non-UK IP.");
-                        isUk = false;
-                    }
+                    CurrentIp = queryIp;
+                    CurrentCountry = countryCode;
+                    _logger.LogInformation("Tor Connection Established with Non-UK IP.");
+                    return true;
                 }
                 catch (Exception ex)
                 {
                     CurrentIp = "Error";
                     CurrentCountry = "Retrying...";
-                    _logger.LogError($"IP Check failed: {ex.Message}. Restarting Tor and retrying...");
-
-                    await _bootstrapper.RestartTorAsync();
+                    _logger.LogError($"IP Check failed: {ex.Message}. A bounded Tor restart will be retried.");
+                    return false;
                 }
-            }
-            IsRotating = false;
         }
     }
 }

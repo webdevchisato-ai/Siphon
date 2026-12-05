@@ -30,6 +30,7 @@ namespace Siphon.Pages
         private readonly ICompositeViewEngine _viewEngine;
         private readonly ITempDataProvider _tempDataProvider;
         private readonly UserService _userService;
+        private readonly TorProxyManager _torProxyManager;
 
         private readonly string _configPath;
         private readonly string _redditRegistryPath;
@@ -40,8 +41,8 @@ namespace Siphon.Pages
         // Incremental artist crawl: how many site pages to pull each time the user
         // runs off the end of the cached list, and how many of those top-ups we're
         // willing to do inside a single request.
-        private const int ExtendBatchPages = 20;
-        private const int MaxExtendRounds = 3;
+        private const int ExtendBatchPages = 10;
+        private const int MaxExtendRounds = 10;
 
         [BindProperty] public string _kemonoSession { get; set; } = "";
         [BindProperty] public string _coomerSession { get; set; } = "";
@@ -70,7 +71,8 @@ namespace Siphon.Pages
          IWebHostEnvironment environment,
          ICompositeViewEngine viewEngine,
          ITempDataProvider tempDataProvider,
-         UserService userService)
+         UserService userService,
+         TorProxyManager torProxyManager)
         {
             _logger = logger;
             _kemonoLogger = kemonoLogger;
@@ -85,6 +87,7 @@ namespace Siphon.Pages
             _configPath = Path.Combine(Directory.GetCurrentDirectory(), "Config", "scraper_config.txt");
             _redditRegistryPath = Path.Combine(Directory.GetCurrentDirectory(), "Config", "reddit_registry.json");
             _userService = userService;
+            _torProxyManager = torProxyManager;
 
             LoadConfig();
             EnsureRegistryExists();
@@ -228,9 +231,33 @@ namespace Siphon.Pages
             public string Url { get; set; }
         }
 
+        public string TorCurrentIp => _torProxyManager.CurrentIp;
+        public string TorCurrentCountry => _torProxyManager.CurrentCountry;
+        public bool TorIsRotating => _torProxyManager.IsRotating;
+
         public void OnGet()
         {
             GeneratePreviews = _userService.GetLookupPreviewGenerationStatus();
+        }
+
+        public async Task<IActionResult> OnPostRotateTorAsync()
+        {
+            try
+            {
+                await _torProxyManager.RebuildCircuitAsync();
+                return new JsonResult(new
+                {
+                    success = true,
+                    ip = _torProxyManager.CurrentIp,
+                    country = _torProxyManager.CurrentCountry,
+                    rotating = _torProxyManager.IsRotating
+                });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Tor identity rotation failed from External Integrations.");
+                return StatusCode(500, new { success = false, error = "Tor identity rotation failed." });
+            }
         }
 
         // --- Reddit Registry Handlers ---
@@ -449,7 +476,7 @@ namespace Siphon.Pages
                     await SendEvent("status", "Contacting API for artists list...");
 
                     var totalTimeout = TimeSpan.FromMinutes(3);
-                    var fetchTask = FetchCreatorsFromApi(Site);
+                    var fetchTask = FetchCreatorsFromApi(Site, message => SendEvent("status", message));
                     var completedFetch = await Task.WhenAny(fetchTask, Task.Delay(totalTimeout, clientDisconnectedToken));
 
                     if (completedFetch != fetchTask)
@@ -507,7 +534,7 @@ namespace Siphon.Pages
                 {
                     await SendEvent("status", $"Searching {Site} directly for \"{SearchUser}\"...");
 
-                    var liveTask = SearchCreatorsFromApi(Site, SearchUser);
+                    var liveTask = SearchCreatorsFromApi(Site, SearchUser, message => SendEvent("status", message));
                     var completedLive = await Task.WhenAny(liveTask, Task.Delay(TimeSpan.FromSeconds(60), clientDisconnectedToken));
 
                     if (completedLive == liveTask)
@@ -603,7 +630,8 @@ namespace Siphon.Pages
                     await SendEvent("status",
                         $"Reached the end of the cached artists – fetching {ExtendBatchPages} more pages from {Site}...");
 
-                    var batch = await CrawlMoreCreatorsFromApi(Site, crawlState.NextUrl, ExtendBatchPages);
+                    var batch = await CrawlMoreCreatorsFromApi(
+                        Site, crawlState.NextUrl, ExtendBatchPages, message => SendEvent("status", message));
 
                     crawlState.NextUrl = batch.nextUrl;
                     crawlState.PagesCrawled += batch.pagesCrawled;
@@ -690,6 +718,13 @@ namespace Siphon.Pages
             }
 
             // --- POSTS LOOKUP MODE ---
+            if (Site.Contains("coomerfans", StringComparison.OrdinalIgnoreCase) &&
+                string.IsNullOrWhiteSpace(SearchUser))
+            {
+                await SendEvent("warning", "Select a creator or enter a CoomerFans profile URL or creator ID/name.");
+                return new EmptyResult();
+            }
+
             int retryCount = 0;
             int maxRetries = Site == "reddit.com" ? 200000 : 20;
             bool keepSearching = true;
@@ -736,9 +771,15 @@ namespace Siphon.Pages
 
                     await SendEvent("status", $"Contacting API (Offset {Offset})...");
 
+                    bool coomerFansVideoSearch =
+                        Site.Contains("coomerfans", StringComparison.OrdinalIgnoreCase) &&
+                        (OnlyVideos || EnableVideoLengthFilter);
+                    if (coomerFansVideoSearch)
+                        await SendEvent("status", "Discovering videos in this CoomerFans page (up to 20 posts)...");
+
                     var totalTimeout = TimeSpan.FromMinutes(3);
                     var stopwatch = Stopwatch.StartNew();
-                    var fetchTask = FetchFromApi(Site, SearchUser, Offset);
+                    var fetchTask = FetchFromApi(Site, SearchUser, Offset, message => SendEvent("status", message));
                     var completedFetch = await Task.WhenAny(fetchTask, Task.Delay(totalTimeout, clientDisconnectedToken));
 
                     if (completedFetch != fetchTask)
@@ -757,13 +798,22 @@ namespace Siphon.Pages
 
                         if (rawPosts.Count() > 0)
                         {
+                            if (rawPosts[0].Id != null &&
+                                rawPosts[0].Id.StartsWith("CoomerFans API Error", StringComparison.OrdinalIgnoreCase))
+                            {
+                                IsSearchTimeout = true;
+                                timeOutType = TimeOutType.ApiIssue;
+                                await SendEvent("error", $"CoomerFans could not load this profile ({rawPosts[0].Id}). Try again later.");
+                                return new EmptyResult();
+                            }
+
                             if (rawPosts[0].Id != null && rawPosts[0].Id.Contains("Not Found"))
                             {
                                 IsSearchTimeout = true;
                                 timeOutType = TimeOutType.NotFound;
 
-                                string hint = Site.Contains("coomerfans")
-                                    ? "User not found. Paste the profile URL (https://coomerfans.com/u/onlyfans/365976/hannahrosse) or enter \"id/username\"."
+                                string hint = Site.Contains("coomerfans", StringComparison.OrdinalIgnoreCase)
+                                    ? "Creator not found. Check the selected creator or enter their CoomerFans profile URL or ID/username."
                                     : "User not found. Please check the ID and Service.";
 
                                 await SendEvent("warning", hint);
@@ -806,7 +856,10 @@ namespace Siphon.Pages
 
                                 if (remaining > TimeSpan.Zero)
                                 {
-                                    await SendEvent("status", $"Found {rawPosts.Count} raw posts. Enriching metadata...");
+                                    int discoveredVideos = rawPosts.Count(p => p.HasVideo);
+                                    await SendEvent("status", coomerFansVideoSearch
+                                        ? $"Discovered {discoveredVideos} video post{(discoveredVideos == 1 ? "" : "s")}. Enriching metadata..."
+                                        : $"Found {rawPosts.Count} raw posts. Enriching metadata...");
                                     var enrichTask = EnrichWithVideoDurations(rawPosts, (msg) => SendEvent("status", msg));
                                     var completedEnrich = await Task.WhenAny(enrichTask, Task.Delay(remaining, clientDisconnectedToken));
 
@@ -842,7 +895,14 @@ namespace Siphon.Pages
                 }
                 else
                 {
-                    await SendEvent("status", $"Found {rawPosts.Count} Cached Posts. Processing...");
+                    bool coomerFansVideoSearch =
+                        Site.Contains("coomerfans", StringComparison.OrdinalIgnoreCase) &&
+                        (OnlyVideos || EnableVideoLengthFilter);
+                    int discoveredVideos = rawPosts.Count(p => p.HasVideo);
+
+                    await SendEvent("status", coomerFansVideoSearch
+                        ? $"Discovered {discoveredVideos} video post{(discoveredVideos == 1 ? "" : "s")} in cached results. Processing..."
+                        : $"Found {rawPosts.Count} Cached Posts. Processing...");
 
                     var postsNeedingDuration = rawPosts.Where(p => p.HasVideo && p.VideoDuration == 0).ToList();
                     if (postsNeedingDuration.Any())
@@ -1279,7 +1339,8 @@ namespace Siphon.Pages
             await Task.WhenAll(tasks);
         }
 
-        private async Task<List<ExternalPost>> FetchFromApi(string site, string user, int offset)
+        private async Task<List<ExternalPost>> FetchFromApi(
+            string site, string user, int offset, Func<string, Task> reportStatus)
         {
             try
             {
@@ -1297,7 +1358,8 @@ namespace Siphon.Pages
                 else if (site.Contains("coomerfans"))
                 {
                     var coomerFansApi = new CoomerFansAPI(_coomerFansLogger);
-                    var results = await coomerFansApi.FetchPostsAsync(ServiceType, user, offset);
+                    var results = await coomerFansApi.FetchPostsAsync(
+                        ServiceType, user, offset, OnlyVideos || EnableVideoLengthFilter);
 
                     // The creator page tells us how many pages exist – feed that to the UI.
                     TotalPagesHint = coomerFansApi.LastKnownPageCount;
@@ -1346,7 +1408,8 @@ namespace Siphon.Pages
         /// First crawl of a site's creator listing. Returns the resume bookmark so the
         /// caller can top the cache up later instead of indexing everything now.
         /// </summary>
-        private async Task<(List<ExternalCreator> creators, string nextUrl, int pagesCrawled)> FetchCreatorsFromApi(string site)
+        private async Task<(List<ExternalCreator> creators, string nextUrl, int pagesCrawled)> FetchCreatorsFromApi(
+            string site, Func<string, Task> reportStatus)
         {
             try
             {
@@ -1389,7 +1452,7 @@ namespace Siphon.Pages
         /// Continues a previous crawl from its bookmark. Only coomerfans supports this.
         /// </summary>
         private async Task<(List<ExternalCreator> creators, string nextUrl, int pagesCrawled)> CrawlMoreCreatorsFromApi(
-            string site, string resumeUrl, int maxPages)
+            string site, string resumeUrl, int maxPages, Func<string, Task> reportStatus)
         {
             try
             {
@@ -1413,7 +1476,8 @@ namespace Siphon.Pages
         /// Live text search against the source site, for names that aren't in the
         /// locally cached creator listing. Only coomerfans supports it today.
         /// </summary>
-        private async Task<List<ExternalCreator>> SearchCreatorsFromApi(string site, string query)
+        private async Task<List<ExternalCreator>> SearchCreatorsFromApi(
+            string site, string query, Func<string, Task> reportStatus)
         {
             try
             {

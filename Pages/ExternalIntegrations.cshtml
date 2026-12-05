@@ -10,15 +10,410 @@
 @Html.AntiForgeryToken()
 
 <style>
-    .post-card {
-        transition: transform 0.2s;
-        cursor: context-menu;
+    .discovery-page {
+        --discovery-accent: #5146e5;
+        --discovery-ink: #172033;
+        --discovery-muted: #64748b;
+        --discovery-border: #e2e8f0;
+        color: var(--discovery-ink);
     }
 
-        .post-card:hover {
-            transform: translateY(-4px);
-            box-shadow: 0 4px 15px rgba(0,0,0,0.3);
-        }
+    .discovery-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 1.5rem;
+        margin-bottom: 1.5rem;
+        padding: 1.5rem 1.75rem;
+        border: 1px solid rgba(148, 163, 184, 0.2);
+        border-radius: 1.5rem;
+        background: radial-gradient(circle at 0% 0%, rgba(99, 102, 241, 0.12), transparent 38%), linear-gradient(120deg, #fff, #f8fafc);
+        box-shadow: 0 14px 40px rgba(15, 23, 42, 0.07);
+    }
+
+    .discovery-intro,
+    .discovery-actions {
+        display: flex;
+        align-items: center;
+        gap: 1rem;
+    }
+
+    .discovery-brand-mark {
+        display: grid;
+        width: 3.25rem;
+        height: 3.25rem;
+        flex: 0 0 auto;
+        place-items: center;
+        border-radius: 1.05rem;
+        background: linear-gradient(135deg, #6366f1, #4338ca);
+        color: #fff;
+        font-size: 1.4rem;
+        box-shadow: 0 8px 18px rgba(79, 70, 229, 0.25);
+    }
+
+    .discovery-eyebrow,
+    .discovery-filter-kicker {
+        color: var(--discovery-muted);
+        font-size: 0.68rem;
+        font-weight: 800;
+        letter-spacing: 0.13em;
+        text-transform: uppercase;
+    }
+
+    .discovery-title {
+        margin: 0.12rem 0 0;
+        color: var(--discovery-ink);
+        font-size: clamp(1.45rem, 2vw, 1.9rem);
+        font-weight: 800;
+        letter-spacing: -0.04em;
+    }
+
+    .discovery-description {
+        margin: 0.25rem 0 0;
+        color: var(--discovery-muted);
+        font-size: 0.9rem;
+    }
+
+    .discovery-actions {
+        flex-wrap: wrap;
+        justify-content: flex-end;
+    }
+
+    .discovery-actions .btn,
+    .discovery-settings-card .btn {
+        min-height: 2.6rem;
+        border-radius: 0.8rem;
+        font-weight: 650;
+    }
+
+    .discovery-layout {
+        display: grid;
+        grid-template-columns: minmax(250px, 300px) minmax(0, 1fr);
+        align-items: start;
+        gap: 1.5rem;
+        margin: 0;
+    }
+
+    .discovery-sidebar,
+    .discovery-main {
+        min-width: 0;
+        padding: 0;
+    }
+
+    .discovery-filter-card {
+        position: sticky;
+        top: 1rem;
+        overflow: hidden;
+        border: 1px solid var(--discovery-border) !important;
+        border-radius: 1.25rem;
+        background: #fff;
+        box-shadow: 0 12px 30px rgba(15, 23, 42, 0.06) !important;
+    }
+
+    .discovery-filter-card .card-body {
+        padding: 1.25rem;
+    }
+
+    .discovery-filter-heading {
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+        margin-bottom: 1.25rem;
+    }
+
+    .discovery-filter-icon {
+        display: grid;
+        width: 2.5rem;
+        height: 2.5rem;
+        flex: 0 0 auto;
+        place-items: center;
+        border-radius: 0.8rem;
+        background: #eef2ff;
+        color: var(--discovery-accent);
+        font-size: 1.1rem;
+    }
+
+    .discovery-filter-heading h2 {
+        margin: 0;
+        font-size: 1rem;
+        font-weight: 750;
+    }
+
+    .discovery-filter-heading p {
+        margin: 0.15rem 0 0;
+        color: var(--discovery-muted);
+        font-size: 0.78rem;
+    }
+
+    #filterForm .form-label {
+        margin-bottom: 0.4rem;
+        color: #334155;
+        font-size: 0.76rem;
+        font-weight: 700;
+    }
+
+    #filterForm .form-control,
+    #filterForm .form-select {
+        min-height: 2.55rem;
+        border-color: #dbe3ee;
+        border-radius: 0.7rem;
+        background-color: #fff;
+        color: #1e293b;
+        font-size: 0.84rem;
+        box-shadow: none;
+    }
+
+    #filterForm .form-control:focus,
+    #filterForm .form-select:focus {
+        border-color: #a5b4fc;
+        box-shadow: 0 0 0 0.2rem rgba(99, 102, 241, 0.12);
+    }
+
+    #filterForm .form-check {
+        padding: 0.65rem 0.75rem 0.65rem 2.5rem;
+        border: 1px solid #edf0f5;
+        border-radius: 0.75rem;
+        background: #f8fafc;
+    }
+
+    #filterForm .form-check-input {
+        margin-left: -1.75rem;
+    }
+
+    #filterForm .form-check-input:checked {
+        border-color: var(--discovery-accent);
+        background-color: var(--discovery-accent);
+    }
+
+    #filterForm .form-check-label {
+        color: #334155;
+        font-size: 0.8rem;
+        font-weight: 600;
+    }
+
+    #filterForm hr {
+        border-color: var(--discovery-border);
+        opacity: 1;
+    }
+
+    #filterForm .btn-primary {
+        border-color: var(--discovery-accent);
+        border-radius: 0.75rem;
+        background: linear-gradient(135deg, #6366f1, #4338ca);
+        font-weight: 700;
+        box-shadow: 0 6px 14px rgba(79, 70, 229, 0.18);
+    }
+
+    #filterForm .btn-outline-secondary {
+        border-radius: 0.75rem;
+        font-weight: 650;
+    }
+
+    .discovery-settings-card {
+        margin-bottom: 1.25rem;
+        padding: 1.25rem;
+        border: 1px solid var(--discovery-border);
+        border-radius: 1.25rem;
+        background: #fff;
+        box-shadow: 0 12px 30px rgba(15, 23, 42, 0.06);
+    }
+
+    .discovery-settings-card .form-control {
+        border-color: #dbe3ee;
+        border-radius: 0.7rem;
+        font-size: 0.84rem;
+    }
+
+    .discovery-main-heading {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 1rem;
+        margin: 0.25rem 0 1rem;
+    }
+
+    .discovery-main-heading h2 {
+        margin: 0;
+        color: var(--discovery-ink);
+        font-size: 1.2rem;
+        font-weight: 750;
+        letter-spacing: -0.025em;
+    }
+
+    .discovery-main-heading p {
+        margin: 0.2rem 0 0;
+        color: var(--discovery-muted);
+        font-size: 0.84rem;
+    }
+
+    .feed-section-heading {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-end;
+        gap: 1rem;
+        margin: 1.5rem 0 1rem;
+    }
+
+    .feed-section-heading h2 {
+        margin: 0.15rem 0 0;
+        color: var(--discovery-ink);
+        font-size: 1.15rem;
+        font-weight: 750;
+    }
+
+    #resultsContainer {
+        min-height: 18rem;
+    }
+
+    .discovery-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
+        gap: 1.1rem;
+    }
+
+    .discovery-grid-item {
+        min-width: 0;
+    }
+
+    .discovery-page .post-card {
+        height: 100%;
+        overflow: hidden;
+        border: 1px solid #e8edf4 !important;
+        border-radius: 1rem;
+        background: #fff;
+        cursor: context-menu;
+        transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+    }
+
+    .discovery-page .post-card:hover {
+        transform: translateY(-4px);
+        border-color: #c7d2fe !important;
+        box-shadow: 0 16px 30px rgba(15, 23, 42, 0.12) !important;
+    }
+
+    .discovery-media-frame {
+        position: relative;
+        aspect-ratio: 16 / 10;
+        overflow: hidden;
+        background: linear-gradient(135deg, #0f172a, #334155);
+    }
+
+    .discovery-media-frame > .lazy-image {
+        transition: transform 0.35s ease, filter 0.35s ease;
+    }
+
+    .post-card:hover .discovery-media-frame > .lazy-image {
+        transform: scale(1.035);
+        filter: saturate(1.08);
+    }
+
+    #resultsContainer .card-body {
+        display: flex;
+        flex-direction: column;
+        min-height: 8.5rem;
+        padding: 1rem;
+    }
+
+    .discovery-card-service {
+        width: fit-content;
+        max-width: 100%;
+        margin-bottom: 0.35rem;
+        color: var(--discovery-accent);
+        font-size: 0.67rem;
+        font-weight: 800;
+        letter-spacing: 0.09em;
+        text-transform: uppercase;
+    }
+
+    .discovery-card-title {
+        margin: 0 0 0.25rem;
+        color: #1e293b;
+        font-size: 0.98rem;
+        font-weight: 750;
+        line-height: 1.35;
+    }
+
+    .discovery-card-subtitle {
+        color: #64748b;
+        font-size: 0.78rem;
+    }
+
+    .discovery-card-footer {
+        margin-top: auto;
+        padding-top: 0.85rem;
+        border-top: 1px solid #f1f5f9;
+    }
+
+    .discovery-card-footer .badge {
+        padding: 0.4rem 0.55rem;
+        border-color: #e2e8f0 !important;
+        border-radius: 0.55rem;
+        font-weight: 650;
+    }
+
+    .discovery-count {
+        padding: 0.45rem 0.7rem;
+        border: 1px solid #e0e7ff;
+        border-radius: 999px;
+        background: #eef2ff;
+        color: #4338ca;
+        font-size: 0.76rem;
+        font-weight: 700;
+    }
+
+    .discovery-empty-state {
+        padding: 4rem 1.5rem;
+        border: 1px dashed #cbd5e1;
+        border-radius: 1.25rem;
+        background: linear-gradient(135deg, #fff, #f8fafc);
+        text-align: center;
+    }
+
+    .discovery-empty-icon {
+        display: grid;
+        width: 4rem;
+        height: 4rem;
+        margin: 0 auto 1rem;
+        place-items: center;
+        border-radius: 1.2rem;
+        background: #eef2ff;
+        color: var(--discovery-accent);
+        font-size: 1.8rem;
+    }
+
+    .artist-return-banner {
+        padding: 0.9rem 1rem;
+        border: 1px solid #e0e7ff !important;
+        border-radius: 1rem;
+        background: #f5f7ff;
+        color: #334155;
+    }
+
+    .artist-return-banner .btn {
+        border-radius: 0.7rem;
+        font-weight: 650;
+    }
+
+    .discovery-loading-state {
+        display: grid;
+        min-height: 18rem;
+        place-content: center;
+        justify-items: center;
+        padding: 2rem;
+        border: 1px solid var(--discovery-border);
+        border-radius: 1.25rem;
+        background: linear-gradient(135deg, #fff, #f8fafc);
+        text-align: center;
+    }
+
+    .discovery-loading-state .spinner-grow {
+        color: var(--discovery-accent) !important;
+    }
+
+    .discovery-loading-state p {
+        margin: 1rem 0 0;
+        color: var(--discovery-muted);
+    }
 
 
     /* Context Menu Styles */
@@ -186,31 +581,269 @@
         }
 
 
-    /* Pagination bar */
+    #paginationControls {
+        --pagination-accent: #5146e5;
+        padding: 1.25rem;
+        border: 1px solid rgba(100, 116, 139, 0.2);
+        border-radius: 1.25rem;
+        background: linear-gradient(135deg, #fff 0%, #f8fafc 100%);
+        box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+    }
+
+    .pagination-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 1rem;
+        margin-bottom: 1rem;
+    }
+
+    .pagination-eyebrow {
+        color: #64748b;
+        font-size: 0.68rem;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+    }
+
+    .pagination-heading {
+        margin: 0.1rem 0 0;
+        color: #172033;
+        font-size: 1.05rem;
+        font-weight: 700;
+    }
+
+    .pagination-summary {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.5rem;
+        padding: 0.5rem 0.75rem;
+        border: 1px solid #e2e8f0;
+        border-radius: 999px;
+        background: #fff;
+        color: #475569;
+        font-size: 0.82rem;
+        font-weight: 600;
+    }
+
+    .pagination-summary i {
+        color: var(--pagination-accent);
+    }
+
+    .pagination-controls-row,
+    .pagination-navigation,
+    .pagination-tools {
+        display: flex;
+        align-items: center;
+        gap: 0.55rem;
+    }
+
+    .pagination-controls-row {
+        justify-content: space-between;
+        flex-wrap: wrap;
+    }
+
+    .pagination-navigation,
+    .pagination-tools {
+        flex-wrap: wrap;
+    }
+
+    #paginationControls .btn {
+        min-height: 2.65rem;
+        border-radius: 0.8rem;
+        font-weight: 600;
+        transition: transform 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+    }
+
+    #paginationControls .btn:not(:disabled):hover {
+        transform: translateY(-1px);
+        box-shadow: 0 5px 14px rgba(15, 23, 42, 0.12);
+    }
+
+    #pageNumbers {
+        display: inline-flex;
+        gap: 0.35rem;
+    }
+
     .page-number-btn {
-        min-width: 38px;
+        min-width: 2.65rem;
+        padding-inline: 0.65rem;
+        border-radius: 0.75rem !important;
+    }
+
+    .page-number-btn.btn-primary {
+        border-color: var(--pagination-accent);
+        background: var(--pagination-accent);
+        box-shadow: 0 4px 10px rgba(81, 70, 229, 0.22);
+    }
+
+    .page-number-btn.btn-outline-secondary {
+        border-color: #e2e8f0;
+        background: #fff;
+        color: #475569;
     }
 
     .page-ellipsis {
-        padding: 0 4px;
-        color: #888;
+        display: inline-flex;
+        align-items: center;
+        padding: 0 0.1rem;
+        color: #94a3b8;
         user-select: none;
+    }
+
+    #btnLoadMoreBackground {
+        border-color: #c7d2fe;
+        background: #eef2ff;
+        color: #3730a3;
+    }
+
+    #btnLoadMoreBackground:disabled {
+        border-color: #e2e8f0;
+        background: #f1f5f9;
+        color: #94a3b8;
+        opacity: 1;
+    }
+
+    .pagination-jump {
+        width: 10.5rem;
+    }
+
+    .pagination-jump .input-group-text,
+    .pagination-jump .form-control {
+        min-height: 2.65rem;
+        border-color: #e2e8f0;
+        background-color: #fff;
+    }
+
+    .pagination-jump .input-group-text {
+        border-radius: 0.8rem 0 0 0.8rem;
+        color: #64748b;
+        font-weight: 600;
+    }
+
+    .pagination-jump .form-control {
+        min-width: 3.2rem;
+        text-align: center;
+    }
+
+    .pagination-jump .btn {
+        border-radius: 0 0.8rem 0.8rem 0;
+    }
+
+    @@media (max-width: 991.98px) {
+        .discovery-layout {
+            grid-template-columns: minmax(0, 1fr);
+        }
+
+        .discovery-filter-card {
+            position: static;
+        }
+    }
+
+    @@media (max-width: 767.98px) {
+        .discovery-header {
+            align-items: flex-start;
+            flex-direction: column;
+            padding: 1.25rem;
+        }
+
+        .discovery-actions {
+            justify-content: flex-start;
+            width: 100%;
+        }
+
+        .discovery-actions .btn {
+            flex: 1 1 auto;
+        }
+
+        .discovery-layout {
+            grid-template-columns: minmax(0, 1fr);
+        }
+
+        .discovery-filter-card {
+            position: static;
+        }
+
+        .discovery-grid {
+            grid-template-columns: repeat(auto-fill, minmax(min(100%, 165px), 1fr));
+            gap: 0.75rem;
+        }
+
+        #resultsContainer .card-body {
+            min-height: 7.5rem;
+            padding: 0.8rem;
+        }
+
+        .discovery-main-heading {
+            align-items: flex-start;
+            flex-direction: column;
+        }
+
+        #paginationControls {
+            padding: 1rem;
+        }
+
+        .pagination-header,
+        .pagination-controls-row {
+            align-items: stretch;
+            flex-direction: column;
+        }
+
+        .pagination-summary {
+            align-self: flex-start;
+        }
+
+        .pagination-navigation,
+        .pagination-tools {
+            justify-content: center;
+        }
+
+        #pageNumbers {
+            order: 0;
+        }
     }
 </style>
 
-<div class="container-fluid py-4">
-    <div class="d-flex justify-content-end mb-3 gap-2">
-        <button class="btn btn-outline-danger btn-sm" type="button" data-bs-toggle="modal" data-bs-target="#redditRegistryModal" onclick="loadSubredditRegistry()">
-            <i class="bi bi-reddit"></i> Reddit Registry
-        </button>
-        <button class="btn btn-outline-secondary btn-sm" type="button" data-bs-toggle="collapse" data-bs-target="#settingsPanel" aria-expanded="false">
-            <i class="bi bi-gear-fill"></i> Scraper Settings
-        </button>
-    </div>
-    <div class="collapse mb-2" id="settingsPanel" data-bs-parent=".container">
-        <div class="card card-body bg-light border-0 shadow-sm">
+<div class="container-fluid py-4 discovery-page">
+    <header class="discovery-header">
+        <div class="discovery-intro">
+            <div class="discovery-brand-mark"><i class="bi bi-compass-fill"></i></div>
+            <div>
+                <div class="discovery-eyebrow">External sources</div>
+                <h1 class="discovery-title">Discovery Feed</h1>
+                <p class="discovery-description">Browse creators and posts across your connected services.</p>
+            </div>
+        </div>
+        <div class="discovery-actions">
+            <button class="btn btn-outline-danger btn-sm" type="button" data-bs-toggle="modal" data-bs-target="#redditRegistryModal" onclick="loadSubredditRegistry()">
+                <i class="bi bi-reddit"></i> Reddit Registry
+            </button>
+            <div class="dropdown">
+                <button class="btn btn-outline-success btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">
+                    <i class="bi bi-shield-check"></i> Tor
+                </button>
+                <div class="dropdown-menu dropdown-menu-end p-3" style="min-width: 280px;">
+                    <div class="fw-bold mb-2">Tor connection</div>
+                    <div class="small text-muted">IP: <span id="torCurrentIp">@Model.TorCurrentIp</span></div>
+                    <div class="small text-muted mb-3">Country: <span id="torCurrentCountry">@Model.TorCurrentCountry</span></div>
+                    <form id="rotateTorForm" method="post" asp-page-handler="RotateTor">
+                        @Html.AntiForgeryToken()
+                    </form>
+                    <button class="btn btn-success btn-sm w-100" type="button" id="rotateTorButton" onclick="rotateTorIdentity()">
+                        <i class="bi bi-arrow-repeat"></i> New Tor identity
+                    </button>
+                    <div class="small mt-2" id="torMenuStatus" aria-live="polite">@(Model.TorIsRotating ? "Tor is rotating..." : "Tor is ready.")</div>
+                </div>
+            </div>
+            <button class="btn btn-outline-secondary btn-sm" type="button" data-bs-toggle="collapse" data-bs-target="#settingsPanel" aria-expanded="false">
+                <i class="bi bi-gear-fill"></i> Scraper Settings
+            </button>
+        </div>
+    </header>
+    <div class="collapse mb-4" id="settingsPanel" data-bs-parent=".container">
+        <div class="discovery-settings-card">
             <div class="d-flex justify-content-between align-items-center mb-3">
-                <h6 class="card-title mb-0">Scraper Configuration</h6>
+                <h6 class="mb-0 fw-bold">Scraper Configuration</h6>
                 <button type="button" class="btn btn-outline-dark btn-sm" onclick="reloadConfig()" id="btnHotReload">
                     <i class="bi bi-arrow-clockwise"></i> Hot Reload Config
                 </button>
@@ -271,11 +904,18 @@
         </div>
     </div>
 
-    <div class="row">
-        <div class="col-md-3 col-lg-2">
-            <div class="card shadow-sm border-0 mb-4 sticky-top" style="top: 20px; z-index: 100;">
+    <div class="discovery-layout">
+        <aside class="discovery-sidebar">
+            <div class="card discovery-filter-card mb-4">
                 <div class="card-body">
-                    <h5 class="fw-bold mb-3"><i class="bi bi-sliders"></i> Filters</h5>
+                    <div class="discovery-filter-heading">
+                        <div class="discovery-filter-icon"><i class="bi bi-sliders"></i></div>
+                        <div>
+                            <div class="discovery-filter-kicker">Refine feed</div>
+                            <h2>Filters</h2>
+                            <p>Choose what to discover</p>
+                        </div>
+                    </div>
                     <form method="get" id="filterForm">
                         <input type="hidden" name="SearchTriggered" value="true" />
                         <input type="hidden" name="Offset" id="Offset" value="@Model.Offset" />
@@ -396,9 +1036,17 @@
                     </form>
                 </div>
             </div>
-        </div>
+        </aside>
 
-        <div class="col-md-9 col-lg-10">
+        <main class="discovery-main">
+
+            <div class="discovery-main-heading">
+                <div>
+                    <div class="discovery-eyebrow">Your results</div>
+                    <h2>Explore external content</h2>
+                    <p>Use the filters to find creators, posts, and videos.</p>
+                </div>
+            </div>
 
             <div id="statusAlert" class="alert d-flex align-items-center shadow" role="alert" style="display: none; position: fixed; bottom: 30px; right: 30px; z-index: 9999; min-width: 300px;">
                 <i id="statusIcon" class="bi flex-shrink-0 me-3 fs-3"></i>
@@ -411,45 +1059,61 @@
             <div id="resultsContainer">
                 @if (Model.SearchTriggered)
                 {
-                    <div class="text-center py-5">
+                    <div class="discovery-loading-state">
                         <div class="spinner-grow text-primary" role="status" style="width: 3rem; height: 3rem;"></div>
-                        <p class="mt-3 text-muted">Starting search stream...</p>
+                        <p>Starting search stream...</p>
                     </div>
                 }
                 else
                 {
-                    <div class="text-center py-5">
-                        <div class="mb-3"><i class="bi bi-search text-secondary" style="font-size: 4rem;"></i></div>
-                        <h4 class="fw-bold text-muted">Discovery Mode</h4>
-                        <p class="text-muted">Select a site and apply filters to start browsing.</p>
+                    <div class="discovery-empty-state">
+                        <div class="discovery-empty-icon"><i class="bi bi-compass"></i></div>
+                        <h4 class="fw-bold">Ready to discover</h4>
+                        <p class="text-muted mb-0">Choose a source and apply filters to start browsing.</p>
                     </div>
                 }
             </div>
 
-            <nav id="paginationControls" class="my-5" style="display: none;">
-                <div class="d-flex flex-wrap justify-content-center align-items-center gap-2">
-                    <button type="button" class="btn btn-outline-dark px-3" id="btnLoadPrev" onclick="loadPrevPage()">
-                        <i class="bi bi-arrow-left"></i> Previous
-                    </button>
-
-                    <div class="btn-group" role="group" id="pageNumbers"></div>
-
-                    <button type="button" class="btn btn-dark px-3" id="btnLoadMore" onclick="loadNextPage()">
-                        Next <i class="bi bi-arrow-right"></i>
-                    </button>
-
-                    <div class="input-group input-group-sm ms-2" style="width: 165px;">
-                        <span class="input-group-text">Page</span>
-                        <input type="number" class="form-control" id="pageJumpInput" min="1" value="1" onkeydown="if(event.key === 'Enter'){ event.preventDefault(); jumpToPage(); }" />
-                        <button class="btn btn-outline-dark" type="button" onclick="jumpToPage()">Go</button>
+            <nav id="paginationControls" class="my-5" style="display: none;" aria-label="Results pagination">
+                <div class="pagination-header">
+                    <div>
+                        <div class="pagination-eyebrow">Discovery feed</div>
+                        <h6 class="pagination-heading">Browse results</h6>
+                    </div>
+                    <div class="pagination-summary">
+                        <i class="bi bi-collection"></i>
+                        <small id="pageSummary"></small>
                     </div>
                 </div>
 
-                <div class="text-center mt-2">
-                    <small class="text-muted" id="pageSummary"></small>
+                <div class="pagination-controls-row">
+                    <div class="pagination-navigation">
+                        <button type="button" class="btn btn-outline-dark px-3" id="btnLoadPrev" onclick="loadPrevPage()">
+                            <i class="bi bi-arrow-left"></i> Previous
+                        </button>
+
+                        <div class="btn-group" role="group" id="pageNumbers"></div>
+
+                        <button type="button" class="btn btn-dark px-3" id="btnLoadMore" onclick="loadNextPage()">
+                            Next <i class="bi bi-arrow-right"></i>
+                        </button>
+                    </div>
+
+                    <div class="pagination-tools">
+                        <button type="button" class="btn btn-outline-secondary px-3" id="btnLoadMoreBackground" onclick="loadMoreBackground()">
+                            <span id="loadMoreText">Load More</span>
+                            <span id="loadingSpinner" class="spinner-border spinner-border-sm d-none" role="status"></span>
+                        </button>
+
+                        <div class="input-group input-group-sm pagination-jump">
+                            <span class="input-group-text">Page</span>
+                            <input type="number" class="form-control" id="pageJumpInput" min="1" value="1" onkeydown="if(event.key === 'Enter'){ event.preventDefault(); jumpToPage(); }" />
+                            <button class="btn btn-outline-dark" type="button" onclick="jumpToPage()">Go</button>
+                        </div>
+                    </div>
                 </div>
             </nav>
-        </div>
+        </main>
     </div>
 </div>
 
@@ -516,6 +1180,34 @@
 </div>
 
 <script>
+    async function rotateTorIdentity() {
+        const button = document.getElementById('rotateTorButton');
+        const status = document.getElementById('torMenuStatus');
+        const token = document.querySelector('#rotateTorForm input[name="__RequestVerificationToken"]');
+
+        button.disabled = true;
+        status.innerText = 'Requesting a new Tor identity...';
+
+        try {
+            const response = await fetch('?handler=RotateTor', {
+                method: 'POST',
+                headers: { 'RequestVerificationToken': token.value }
+            });
+            const result = await response.json();
+            if (!response.ok || !result.success) {
+                throw new Error(result.error || `Tor rotation failed (${response.status}).`);
+            }
+
+            document.getElementById('torCurrentIp').innerText = result.ip;
+            document.getElementById('torCurrentCountry').innerText = result.country;
+            status.innerText = 'Tor identity changed.';
+        } catch (error) {
+            status.innerText = error.message;
+        } finally {
+            button.disabled = false;
+        }
+    }
+
     // --- 0. DYNAMIC FILTER VISIBILITY ---
     const viewModeSelect = document.getElementById('viewModeSelect');
     const artistFilters = document.querySelectorAll('.artist-specific-filter');
@@ -874,6 +1566,13 @@
                     }
                 }
             }
+
+            const initialOffset = parseInt(params.get('Offset') || '0', 10);
+            const selectedSite = params.get('Site') || '';
+            if (!selectedSite.includes('coomerfans') &&
+                initialOffset === 0 && paginationState.hasMore && paginationState.totalPages < 2) {
+                await discoverMorePages(1);
+            }
         } catch (err) {
             statusAlert.className = 'alert alert-danger d-flex align-items-center shadow';
             statusMessage.innerText = "Connection failed: " + err.message;
@@ -888,6 +1587,9 @@
 
             if (data.type === 'status') {
                 statusMessage.innerText = data.payload;
+                if (data.payload.includes('Tor identity') || data.payload.includes('Rotating Tor')) {
+                    document.getElementById('torMenuStatus').innerText = data.payload;
+                }
             } else if (data.type === 'metaOffset') {
                 const meta = JSON.parse(data.payload);
                 renderPagination(meta);
@@ -1027,14 +1729,45 @@
         hasMore: false,
         approximate: true
     };
+    let isDiscoveringMore = false;
 
-    function renderPagination(meta) {
+    function canDiscoverMorePages() {
+        const total = paginationState.totalPages;
+        const current = paginationState.currentPage;
+        return paginationState.hasMore && (total <= 0 || paginationState.approximate || current >= total);
+    }
+
+    function renderPagination(meta, preserveCurrentPage = false) {
+        const previousTotalPages = paginationState.totalPages > 0 ? paginationState.totalPages : 0;
+        const previousOffset = paginationState.currentOffset;
+        const previousPage = paginationState.currentPage;
         paginationState = Object.assign(paginationState, meta || {});
+
+        if (meta && Number(meta.totalPages) > 0) {
+            paginationState.totalPages = Math.max(previousTotalPages, Number(meta.totalPages));
+        } else if (preserveCurrentPage && meta && Number(meta.currentPage) > 0) {
+            paginationState.totalPages = Math.max(previousTotalPages, Number(meta.currentPage));
+            paginationState.approximate = true;
+        } else {
+            paginationState.totalPages = previousTotalPages || -1;
+        }
+
+        if (preserveCurrentPage) {
+            paginationState.currentOffset = previousOffset;
+            paginationState.currentPage = previousPage;
+        } else {
+            paginationState.currentOffset = Number.isFinite(Number(paginationState.currentOffset))
+                ? Number(paginationState.currentOffset)
+                : previousOffset;
+            paginationState.currentPage = Number(paginationState.currentPage) || previousPage || 1;
+        }
+        paginationState.nextOffset = paginationState.currentOffset + paginationState.pageSize;
 
         const controls = document.getElementById('paginationControls');
         const pageNumbers = document.getElementById('pageNumbers');
         const btnPrev = document.getElementById('btnLoadPrev');
         const btnNext = document.getElementById('btnLoadMore');
+        const btnBackground = document.getElementById('btnLoadMoreBackground');
         const summary = document.getElementById('pageSummary');
         const jump = document.getElementById('pageJumpInput');
 
@@ -1048,11 +1781,29 @@
         }
 
         btnPrev.style.display = cur > 1 ? '' : 'none';
-        btnNext.style.display = paginationState.hasMore ? '' : 'none';
+        btnNext.style.display = (cur < total || paginationState.hasMore) ? '' : 'none';
+
+        // Update background load button state
+        if (btnBackground) {
+            if (isDiscoveringMore) {
+                btnBackground.disabled = true;
+                document.getElementById('loadMoreText').innerText = 'Loading...';
+                document.getElementById('loadingSpinner').classList.remove('d-none');
+            } else if (paginationState.hasMore) {
+                btnBackground.disabled = false;
+                btnBackground.classList.remove('disabled');
+                document.getElementById('loadMoreText').innerText = 'Load More';
+                document.getElementById('loadingSpinner').classList.add('d-none');
+            } else {
+                btnBackground.disabled = true;
+                btnBackground.classList.add('disabled');
+                document.getElementById('loadMoreText').innerText = 'No More Content';
+            }
+        }
 
         pageNumbers.innerHTML = '';
+        buildPageButtons(pageNumbers, cur, total > 0 ? total : cur);
         if (total > 1) {
-            buildPageButtons(pageNumbers, cur, total);
             jump.max = total;
             summary.innerText = `Page ${cur} of ${paginationState.approximate ? '~' : ''}${total}` +
                 (paginationState.totalItems > 0 ? ` · ${paginationState.totalItems} results` : '');
@@ -1112,9 +1863,20 @@
         goToPage(document.getElementById('pageJumpInput').value);
     }
 
-    function loadNextPage() {
-        document.getElementById('Offset').value = paginationState.nextOffset;
-        document.getElementById('filterForm').submit();
+    async function loadNextPage() {
+        if (paginationState.currentPage < paginationState.totalPages) {
+            document.getElementById('Offset').value = paginationState.nextOffset;
+            document.getElementById('filterForm').submit();
+            return;
+        }
+
+        if (!paginationState.hasMore) return;
+
+        const discovered = await discoverMorePages(1);
+        if (discovered > 0) {
+            document.getElementById('Offset').value = paginationState.nextOffset;
+            document.getElementById('filterForm').submit();
+        }
     }
 
     function loadPrevPage() {
@@ -1169,7 +1931,9 @@
 
         document.getElementById('viewModeSelect').value = 'posts';
         document.getElementById('serviceSelect').value = service;
-        document.getElementById('SearchUser').value = id;
+        const selectedSite = document.getElementById('siteSelect').value;
+        document.getElementById('SearchUser').value =
+            selectedSite.includes('coomerfans') && activeUrl ? activeUrl : id;
         document.getElementById('ArtistOffset').value = document.getElementById('Offset').value;
         document.getElementById('ReturnToArtists').value = 'true';
         document.getElementById('Offset').value = '0';
@@ -1411,6 +2175,115 @@
     function reinitLazyLoading() {
         const lazyImages = document.querySelectorAll('.lazy-image');
         lazyImages.forEach(img => observer.observe(img));
+    }
+
+    // --- 6. BACKGROUND PAGE DISCOVERY ---
+    async function loadMoreBackground() {
+        await discoverMorePages(2);
+    }
+
+    async function discoverMorePages(pageCount) {
+        const btn = document.getElementById('btnLoadMoreBackground');
+        const spinner = document.getElementById('loadingSpinner');
+        const text = document.getElementById('loadMoreText');
+
+        if (!btn || !spinner || !text || btn.disabled || isDiscoveringMore || !canDiscoverMorePages()) return 0;
+
+        isDiscoveringMore = true;
+        btn.disabled = true;
+        spinner.classList.remove('d-none');
+        text.textContent = 'Loading...';
+
+        let discoveredCount = 0;
+        try {
+            for (let i = 0; i < pageCount && canDiscoverMorePages(); i++) {
+                const previousPageCount = paginationState.totalPages > 0
+                    ? paginationState.totalPages
+                    : paginationState.currentPage;
+                const nextPage = paginationState.totalPages > 0
+                    ? paginationState.totalPages + 1
+                    : paginationState.currentPage + 1;
+                const params = new URLSearchParams(window.location.search);
+                params.set('Offset', (nextPage - 1) * paginationState.pageSize);
+                params.set('SearchTriggered', 'true');
+                params.set('GeneratePreviews', 'false');
+
+                const response = await fetch(`?handler=StreamSearch&${params.toString()}`);
+                if (!response.ok || !response.body) {
+                    throw new Error(`Page discovery failed (${response.status}).`);
+                }
+
+                const reader = response.body.getReader();
+                const decoder = new TextDecoder();
+                let buffer = '';
+                let receivedPagination = false;
+                let reachedEnd = false;
+
+                const processEvents = (chunk) => {
+                    const events = chunk.split(/\r?\n\r?\n/);
+                    for (const eventText of events) {
+                        const dataLine = eventText.split(/\r?\n/).find(line => line.startsWith('data: '));
+                        if (!dataLine) continue;
+
+                        const event = JSON.parse(dataLine.substring(6));
+                        if (event.type === 'metaOffset') {
+                            renderPagination(JSON.parse(event.payload), true);
+                            receivedPagination = true;
+                        } else if (event.type === 'warning') {
+                            const message = String(event.payload || '').toLowerCase();
+                            if (message.includes('end of')) {
+                                reachedEnd = true;
+                            } else {
+                                throw new Error(event.payload || 'Page discovery returned a warning.');
+                            }
+                        } else if (event.type === 'error') {
+                            throw new Error(event.payload || 'Page discovery failed.');
+                        }
+                    }
+                };
+
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) {
+                        buffer += decoder.decode();
+                        if (buffer) processEvents(buffer);
+                        break;
+                    }
+                    buffer += decoder.decode(value, { stream: true });
+                    const parts = buffer.split(/\r?\n\r?\n/);
+                    buffer = parts.pop();
+                    processEvents(parts.join('\n\n'));
+                }
+
+                if (!receivedPagination && reachedEnd) {
+                    paginationState.hasMore = false;
+                    renderPagination({}, true);
+                    document.getElementById('pageSummary').innerText =
+                        document.getElementById('pageSummary').innerText.replace(' · No more content to load', '') + ' · No more content to load';
+                    break;
+                }
+                if (!receivedPagination) {
+                    throw new Error('The server did not return page information.');
+                }
+
+                const currentPageCount = paginationState.totalPages > 0
+                    ? paginationState.totalPages
+                    : paginationState.currentPage;
+                if (currentPageCount <= previousPageCount) break;
+                discoveredCount++;
+            }
+        } catch (err) {
+            console.error('Background loading error:', err);
+            alert(`Failed to load more content in background: ${err.message}`);
+        } finally {
+            isDiscoveringMore = false;
+            spinner.classList.add('d-none');
+            const canDiscover = canDiscoverMorePages();
+            btn.disabled = !canDiscover;
+            btn.classList.toggle('disabled', !canDiscover);
+            text.textContent = canDiscover ? 'Load More' : 'No More Content';
+        }
+        return discoveredCount;
     }
 
 </script>
