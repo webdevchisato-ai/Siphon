@@ -84,7 +84,9 @@ namespace Siphon.Services.LegacyDownloaders.Video
             }
         }
 
-        public static async Task DownloadWithProgressAsync(string url, string path, string refUrl, string name, int attempt, DownloadJob job, CancellationToken token)
+        public static async Task DownloadWithProgressAsync(
+            string url, string path, string refUrl, string name, int attempt, DownloadJob job, CancellationToken token,
+            string cookieHeader = null, string userAgent = null, bool useProxy = true)
         {
             // 1. Define the temporary .part path
             string tempPath = path + ".part";
@@ -94,14 +96,24 @@ namespace Siphon.Services.LegacyDownloaders.Video
                 tempPath = $"{path}_{DateTime.Now.Ticks}.part";
             }
 
-            // Configure HttpClient to use Tor Proxy
-            var proxy = new WebProxy(PROXY_URL);
-            var handler = new HttpClientHandler { Proxy = proxy, UseProxy = true };
+            // Only route through Tor when requested (must match how the page was fetched)
+            var handler = new HttpClientHandler();
+            if (useProxy)
+            {
+                handler.Proxy = new WebProxy(PROXY_URL);
+                handler.UseProxy = true;
+            }
+            else
+            {
+                handler.UseProxy = false;
+            }
 
             using (var client = new HttpClient(handler))
             {
-                client.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0");
+                client.DefaultRequestHeaders.Add("User-Agent", userAgent ?? "Mozilla/5.0");
                 client.DefaultRequestHeaders.Add("Referer", refUrl);
+                if (!string.IsNullOrEmpty(cookieHeader))
+                    client.DefaultRequestHeaders.Add("Cookie", cookieHeader);
 
                 // Pass token to GetAsync
                 using (var resp = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token))

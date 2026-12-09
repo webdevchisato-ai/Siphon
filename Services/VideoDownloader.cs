@@ -80,10 +80,7 @@ namespace Siphon.Services
                 else if (job.Url.Contains("rule34video.com"))
                     await new Rule34VideoDownloader(_downloadPath, job.Url, job, _logger, new Dictionary<string, string>
                     {
-                        ["PHPSESSID"] = _phpSessId,
-                        ["EPRNS"] = _eprns,
-                        ["RULE34_USER_ID"] = _rule34UserID,
-                        ["RULE34_API_KEY"] = _rule34APIKey
+
                     }).Download(token);
                 else if (job.Url.Contains("rule34.xxx"))
                     await new Rule34Downloader(_downloadPath, job.Url, job, _logger, _rule34UserID, _rule34APIKey).Download(token);

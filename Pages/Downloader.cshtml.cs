@@ -55,7 +55,6 @@ namespace Siphon.Pages
         [BindProperty] public string RULE34USERID { get; set; }
         [BindProperty] public string REDDITCOOKIE { get; set; }
         [BindProperty] public string _javinfoApiKey { get; set; }
-        [BindProperty] public string RULE34VIDEOS_SESSION { get; set; }
 
         public void OnGet()
         {
@@ -179,7 +178,6 @@ namespace Siphon.Pages
                         if (trimmed.StartsWith("RULE34_API_KEY=")) RULE34APIKEY = trimmed.Substring(15).Trim();
                         if (trimmed.StartsWith("REDDIT_COOKIE=")) REDDITCOOKIE = trimmed.Substring(14).Trim();
                         if (trimmed.StartsWith("jvi_APIKEY=")) _javinfoApiKey = trimmed.Substring(11).Trim();
-                        if (trimmed.StartsWith("RULE34VIDEOS_SESSION=")) RULE34VIDEOS_SESSION = trimmed.Substring(21).Trim();
                         if (trimmed.StartsWith("THREADS="))
                         {
                             if (int.TryParse(trimmed.Substring(8).Trim(), out int t)) Threads = t;
@@ -207,8 +205,7 @@ namespace Siphon.Pages
                     $"RULE34_USER_ID={RULE34USERID}",
                     $"RULE34_API_KEY={RULE34APIKEY}",
                     $"REDDIT_COOKIE={REDDITCOOKIE}",
-                    $"jvi_APIKEY={_javinfoApiKey}",
-                    $"RULE34VIDEOS_SESSION={RULE34VIDEOS_SESSION}",
+                    $"jvi_APIKEY={_javinfoApiKey}", 
                     "PATH=/app/wwwroot/Pending"
                 };
 
