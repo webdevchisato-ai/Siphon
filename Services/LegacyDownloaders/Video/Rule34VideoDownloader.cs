@@ -110,14 +110,9 @@ namespace Siphon.Services.LegacyDownloaders.Video
                     var launchOptions = new LaunchOptions
                     {
                         Headless = true,
-                        Args = new[] { "--no-sandbox" }
+                        Args = new[] { "--no-sandbox", "--proxy-server=socks5://127.0.0.1:9050" }
                     };
-
-                    // Add Tor proxy if available
-                    if (_proxyManager != null)
-                    {
-                        launchOptions.Args = launchOptions.Args.Concat(new[] { "--proxy-server=socks5://127.0.0.1:9050" }).ToArray();
-                    }
+                    _logger.LogInformation($"Attempt {attempt}: Routing browser through Tor (socks5://127.0.0.1:9050)");
 
                     IPage page = null;
 
