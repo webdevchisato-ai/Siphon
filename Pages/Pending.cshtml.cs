@@ -65,11 +65,12 @@ namespace Siphon.Pages
         private readonly ArchiverService _archiverService;
         private readonly ConversionManager _conversions;
 
-        // Files currently being moved by an approval (hidden from the lists until done)
-        private static readonly ConcurrentDictionary<string, bool> movingFiles = new();
+        // Approvals (moves into the approved folders) are handled by a background queue
+        private readonly ApprovalQueue _approvals;
 
-        public PendingModel(IWebHostEnvironment env, PreviewGenerator previewGenerator, UserService userService, ILogger<PendingModel> logger, ArchiverService archiverService, ConversionManager conversions)
+        public PendingModel(IWebHostEnvironment env, PreviewGenerator previewGenerator, UserService userService, ILogger<PendingModel> logger, ArchiverService archiverService, ConversionManager conversions, ApprovalQueue approvals)
         {
+            _approvals = approvals;
             _env = env;
             _previewGenerator = previewGenerator;
             _userService = userService;
@@ -91,8 +92,11 @@ namespace Siphon.Pages
 
         private string PendingDir => Path.Combine(_env.WebRootPath, "Pending");
 
+        public ApprovalStatus Approvals { get; set; } = new();
+
         public async Task OnGetAsync()
         {
+            Approvals = _approvals.GetStatus();
             Directory.CreateDirectory(PendingDir);
             LoadApprovalDirectories();
             Jobs = _conversions.GetJobs();
@@ -110,6 +114,7 @@ namespace Siphon.Pages
             return new JsonResult(new
             {
                 signature = BuildSignature(entries),
+                approvals = _approvals.GetStatus(),
                 jobs = _conversions.GetJobs().Select(j => new
                 {
                     id = j.Id,
@@ -124,38 +129,41 @@ namespace Siphon.Pages
 
         // Updated handler accepts targetDir
         public IActionResult OnPostApprove(string fileName, string targetDir)
+            => QueueApprovals(new List<string> { fileName }, targetDir, null);
+
+        public IActionResult OnPostApproveSelected(List<string> files, string targetDir, string tab)
+            => QueueApprovals(files, targetDir, tab);
+
+        public IActionResult OnPostClearApprovalFailures(string tab)
+        {
+            _approvals.ClearFailures();
+            return Back(null, tab);
+        }
+
+        private IActionResult QueueApprovals(List<string> files, string targetDir, string tab)
         {
             LoadApprovalDirectories();
 
-            if (ResolvePendingPath(fileName) == null) return Back("File not found.");
-            if (_conversions.IsBusy(fileName)) return Back("That file is being converted. Wait for it to finish or cancel it.");
+            if (files == null || files.Count == 0) return Back("Nothing selected.", tab);
             if (string.IsNullOrEmpty(targetDir)) targetDir = "Approved";
-            if (targetDir != "Approved" && !ApprovalDirectories.Contains(targetDir)) return Back("Unknown target folder.");
-            if (!movingFiles.TryAdd(fileName, true)) return Back(null);
+            if (targetDir != "Approved" && !ApprovalDirectories.Contains(targetDir)) return Back("Unknown target folder.", tab);
 
-            // Look the URL up now, while the request is still alive
-            string url = GetDownloadedFileUrl(fileName);
+            var urls = BuildUrlLookup(); // read the URL list once for the whole batch
+            int queued = 0, skipped = 0;
 
-            // Run the file operations in a background thread
-            Task.Run(() =>
+            foreach (var fileName in files.Distinct())
             {
-                try
-                {
-                    MoveFile(fileName, targetDir);
-                    if (url != null) _archiverService.ArchiveDownload(url);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, $"Failed to approve {fileName}");
-                }
-                finally
-                {
-                    movingFiles.TryRemove(fileName, out _);
-                }
-            });
+                bool ok = ResolvePendingPath(fileName) != null
+                          && Classify(fileName, new HashSet<string>()) == PendingEntryType.Video
+                          && !_conversions.IsBusy(fileName);
 
-            // Return immediately. The user sees the page refresh instantly.
-            return Back(null);
+                if (ok && _approvals.Enqueue(fileName, targetDir, FindUrl(urls, fileName))) queued++;
+                else skipped++;
+            }
+
+            return Back(skipped == 0
+                ? $"Approving {queued} file(s)..."
+                : $"Approving {queued} file(s). Skipped {skipped} that were missing, converting or already moving.", tab);
         }
 
         public IActionResult OnPostDeny(string fileName)
@@ -172,7 +180,7 @@ namespace Siphon.Pages
                 .Where(e => e.Type == PendingEntryType.Video && (all || files.Contains(e.Name)))
                 .ToList();
 
-            int queued = videos.Count(v => !movingFiles.ContainsKey(v.Name) && _conversions.Enqueue(v.Name, force));
+            int queued = videos.Count(v => !_approvals.IsMoving(v.Name) && _conversions.Enqueue(v.Name, force));
 
             return Back(queued == 0 ? "Nothing new to convert." : $"Queued {queued} file(s) for conversion.", tab);
         }
@@ -191,7 +199,7 @@ namespace Siphon.Pages
 
             foreach (var entry in targets)
             {
-                if (_conversions.IsBusy(entry.Name) || IsActiveTempFile(entry.Name) || movingFiles.ContainsKey(entry.Name))
+                if (_conversions.IsBusy(entry.Name) || IsActiveTempFile(entry.Name) || _approvals.IsMoving(entry.Name))
                 {
                     skipped++;
                     continue;
@@ -400,10 +408,11 @@ namespace Siphon.Pages
                                .OrderByDescending(f => f.CreationTime);
 
             bool heatmap = _userService.GetGenerateHeatmapStatus();
+            var urls = BuildUrlLookup();
 
             foreach (var file in files)
             {
-                if (movingFiles.ContainsKey(file.Name)) continue;
+                if (_approvals.IsMoving(file.Name)) continue;
 
                 string baseName = Path.GetFileNameWithoutExtension(file.Name);
                 string thumbName = baseName + "_preview.jpg";
@@ -444,15 +453,32 @@ namespace Siphon.Pages
                     ThumbPath = $"/Pending/{Uri.EscapeDataString(thumbName)}",
                     IsProcessing = isProcessing,
                     VolumeData = volumeData,
-                    downloadedURL = GetDownloadedFileUrl(file.Name),
-                    videoLenghtSeconds = await GetVideoDuration(file.FullName),
+                    downloadedURL = FindUrl(urls, file.Name),
+                    videoLenghtSeconds = 0,
                     Conversion = conversion
                 });
             }
+
+            // Probe durations in parallel (cached ones return instantly)
+            using var gate = new SemaphoreSlim(4);
+            await Task.WhenAll(Files.Select(async f =>
+            {
+                await gate.WaitAsync();
+                try { f.videoLenghtSeconds = await GetVideoDuration(f.FullPath); }
+                catch { /* leave as 0 */ }
+                finally { gate.Release(); }
+            }));
         }
+
+        private static readonly ConcurrentDictionary<string, (long Size, long Ticks, double Seconds)> DurationCache = new();
 
         private async Task<double> GetVideoDuration(string filePath)
         {
+            var info = new FileInfo(filePath);
+            if (DurationCache.TryGetValue(filePath, out var cached) &&
+                cached.Size == info.Length && cached.Ticks == info.LastWriteTimeUtc.Ticks)
+                return cached.Seconds;
+
             var startInfo = new ProcessStartInfo
             {
                 FileName = "ffprobe",
@@ -469,83 +495,40 @@ namespace Siphon.Pages
 
             if (double.TryParse(output.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double seconds))
             {
+                DurationCache[filePath] = (info.Length, info.LastWriteTimeUtc.Ticks, seconds);
                 return seconds;
             }
 
             return 0;
         }
 
-        private string GetDownloadedFileUrl(string fileName)
+        private static string CleanString(string input) =>
+            string.IsNullOrEmpty(input) ? string.Empty : new string(input.Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
+
+        // Reads the file-name -> URL list once so a batch doesn't re-parse it per file
+        private Dictionary<string, string> BuildUrlLookup()
         {
-            // 1. Get the base name
-            string baseName = Path.GetFileNameWithoutExtension(fileName);
-
-            // 2. Define a local helper to "normalize" strings
-            //    This keeps ONLY letters and numbers and converts to lowercase.
-            //    Example: "My Video (2023)" -> "myvideo2023"
-            //    Example: "My.Video.2023"   -> "myvideo2023"
-            string CleanString(string input)
-            {
-                if (string.IsNullOrEmpty(input)) return string.Empty;
-                // precise filtering: only keep letters or digits
-                return new string(input.Where(c => char.IsLetterOrDigit(c)).ToArray()).ToLowerInvariant();
-            }
-
-            // 3. Prepare our search term
-            string targetCleaned = CleanString(baseName);
-
-            // 4. Load the file
-            string pendingURLFile = Path.Combine(_env.WebRootPath, "Lookups", "PendingFileURLs.json");
-            _logger.LogDebug($"Looking for url for {baseName} (Normalized: {targetCleaned})");
-
-            if (!System.IO.File.Exists(pendingURLFile))
-            {
-                _logger.LogDebug($"Pending URL File does not exist");
-                return null;
-            }
+            var lookup = new Dictionary<string, string>();
+            var file = Path.Combine(_env.WebRootPath, "Lookups", "PendingFileURLs.json");
+            if (!System.IO.File.Exists(file)) return lookup;
 
             try
             {
-                // 5. Check matches
-                var pendingFileURLS = JsonHandler.DeserializeJsonFile<PendingVideoUrlContainer>(pendingURLFile);
-
-                // We look for the FIRST key in the dictionary where the cleaned version matches our target
-                string matchedKey = pendingFileURLS.Urls.Keys
-                                    .FirstOrDefault(k => CleanString(k) == targetCleaned);
-
-                if (matchedKey != null) return pendingFileURLS.Urls[matchedKey];
+                foreach (var pair in JsonHandler.DeserializeJsonFile<PendingVideoUrlContainer>(file).Urls)
+                    lookup.TryAdd(CleanString(pair.Key), pair.Value); // first match wins
             }
             catch (Exception ex)
             {
                 _logger.LogWarning($"Could not read pending URL file: {ex.Message}");
             }
 
-            return null;
+            return lookup;
         }
 
-        private void MoveFile(string fileName, string targetFolder)
-        {
-            var srcPath = Path.Combine(PendingDir, fileName);
-            // Construct destination based on whether it is a root folder or nested
-            var destPath = Path.Combine(_env.WebRootPath, targetFolder, fileName);
+        private static string FindUrl(Dictionary<string, string> lookup, string fileName) =>
+            lookup.TryGetValue(CleanString(Path.GetFileNameWithoutExtension(fileName)), out var url) ? url : null;
 
-            // Ensure target dir exists (just in case)
-            var destDir = Path.GetDirectoryName(destPath);
-            if (!Directory.Exists(destDir)) Directory.CreateDirectory(destDir);
-
-            if (System.IO.File.Exists(srcPath))
-            {
-                if (System.IO.File.Exists(destPath))
-                {
-                    // Add a timestamp so the existing approved file is not overwritten
-                    string name = Path.GetFileNameWithoutExtension(destPath);
-                    string ext = Path.GetExtension(destPath);
-                    destPath = Path.Combine(destDir, $"{name}_{DateTime.Now:yyyyMMddHHmmssfff}{ext}");
-                }
-                System.IO.File.Move(srcPath, destPath);
-                CleanupExtras(srcPath);
-            }
-        }
+        private string GetDownloadedFileUrl(string fileName) => FindUrl(BuildUrlLookup(), fileName);
 
         private bool DeleteFile(string fileName)
         {

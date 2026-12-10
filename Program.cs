@@ -26,6 +26,8 @@ namespace Siphon
             builder.Services.AddSingleton<DownloadManager>();
             builder.Services.AddTransient<VideoDownloader>();
             builder.Services.AddSingleton<PreviewGenerator>();
+            builder.Services.AddSingleton<ApprovalQueue>();
+            builder.Services.AddHostedService(sp => sp.GetRequiredService<ApprovalQueue>());
             builder.Services.AddSingleton<RetentionService>();
             builder.Services.AddSingleton<IVideoConverterService, VideoConverterService>();
             builder.Services.AddSingleton<ConversionManager>();

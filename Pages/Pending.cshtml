@@ -46,6 +46,8 @@
         max-width: 420px;
         word-break: break-all;
     }
+
+    .card.queue-selected { outline: 3px solid #258cfb; }
 </style>
 
 <div class="container-fluid py-4">
@@ -64,6 +66,39 @@
         <div class="alert alert-info alert-dismissible fade show" role="alert">
             @Model.Message
             <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+        </div>
+    }
+
+    @{
+        int approvalDone = Model.Approvals.Completed + Model.Approvals.Failed;
+        int approvalPct = Model.Approvals.Total == 0 ? 0 : approvalDone * 100 / Model.Approvals.Total;
+    }
+    <div id="approvalBanner" class="alert alert-info align-items-center gap-3 @(Model.Approvals.InFlight > 0 ? "d-flex" : "d-none")">
+        <div class="spinner-border spinner-border-sm"></div>
+        <div class="flex-grow-1">
+            <div>Approving files: <span id="approvalDone">@approvalDone</span> of <span id="approvalTotal">@Model.Approvals.Total</span></div>
+            <div class="progress mt-1" style="height: 6px;">
+                <div id="approvalBar" class="progress-bar" style="width: @(approvalPct)%;"></div>
+            </div>
+        </div>
+    </div>
+
+    @if (Model.Approvals.InFlight == 0 && Model.Approvals.Failures.Count > 0)
+    {
+        <div class="alert alert-warning">
+            <div class="d-flex justify-content-between align-items-start gap-3">
+                <strong>Some approvals had problems:</strong>
+                <form method="post">
+                    <input type="hidden" name="tab" class="current-tab" value="@activeTab" />
+                    <button type="submit" asp-page-handler="ClearApprovalFailures" class="btn btn-sm btn-outline-secondary">Dismiss</button>
+                </form>
+            </div>
+            <ul class="mb-0 small">
+                @foreach (var failure in Model.Approvals.Failures)
+                {
+                    <li class="text-break">@failure</li>
+                }
+            </ul>
         </div>
     }
 
@@ -158,12 +193,61 @@
             }
             else
             {
+                <form method="post" id="queueBulkForm" class="sticky-top bg-light border rounded-3 shadow-sm p-2 mb-3 d-flex flex-wrap align-items-center gap-2" style="top: .5rem; z-index: 20;">
+                    <input type="hidden" name="tab" value="queue" />
+
+                    <div class="form-check ms-1 mb-0">
+                        <input class="form-check-input" type="checkbox" id="queueSelectAll" />
+                        <label class="form-check-label small" for="queueSelectAll">Select all</label>
+                    </div>
+                    <span class="fw-bold small"><span id="queueSelectedCount">0</span> selected</span>
+
+                    @if (Model.ApprovalDirectories.Count > 1)
+                    {
+                        <div class="btn-group">
+                            <button type="button" class="btn btn-sm btn-success dropdown-toggle queue-needs-selection" data-bs-toggle="dropdown" aria-expanded="false">
+                                <i class="bi bi-check-lg"></i> Approve selected
+                            </button>
+                            <ul class="dropdown-menu">
+                                @foreach (var dir in Model.ApprovalDirectories)
+                                {
+                                    <li>
+                                        <button type="submit" asp-page-handler="ApproveSelected" name="targetDir" value="@dir" class="dropdown-item d-flex align-items-center gap-2">
+                                            <i class="bi bi-folder2-open text-warning"></i>
+                                            <span>@dir.Replace("Extra_Approved/", "")</span>
+                                        </button>
+                                    </li>
+                                }
+                            </ul>
+                        </div>
+                    }
+                    else
+                    {
+                        <button type="submit" asp-page-handler="ApproveSelected" name="targetDir" value="Approved" class="btn btn-sm btn-success queue-needs-selection">
+                            <i class="bi bi-check-lg"></i> Approve selected
+                        </button>
+                    }
+
+                    <button type="submit" asp-page-handler="DeleteFiles" class="btn btn-sm btn-danger queue-needs-selection" data-confirm="Permanently delete the selected videos?">
+                        <i class="bi bi-trash"></i> Delete selected
+                    </button>
+
+                    <small class="text-muted ms-auto d-none d-md-inline">Tip: shift-click to select a range</small>
+                </form>
+
                 <div class="row row-cols-1 row-cols-md-2 row-cols-lg-3 row-cols-xl-4 g-4">
                     @foreach (var file in Model.Files)
                     {
                         <div class="col">
                             <div class="card h-100 shadow-sm border-0">
                                 <div class="position-relative bg-black rounded-top overflow-hidden" style="padding-top: 56.25%;">
+
+                                    @if (!file.IsProcessing && file.Conversion == null)
+                                    {
+                                        <div class="position-absolute top-0 start-0 m-2 bg-white rounded p-1 shadow-sm" style="z-index: 10; line-height: 0;">
+                                            <input type="checkbox" class="form-check-input m-0 queue-check" name="files" value="@file.Name" form="queueBulkForm" style="width: 1.3rem; height: 1.3rem;" />
+                                        </div>
+                                    }
 
                                     @if (!file.IsProcessing && file.Conversion == null)
                                     {
@@ -521,8 +605,24 @@
                         });
                     });
 
-                    // Don't reload while a menu is open
-                    if (data.signature !== signature && !document.querySelector('.dropdown-menu.show')) {
+                    const a = data.approvals;
+                    const busy = a && a.inFlight > 0;
+                    const banner = document.getElementById('approvalBanner');
+                    if (banner) {
+                        banner.classList.toggle('d-none', !busy);
+                        banner.classList.toggle('d-flex', !!busy);
+                        if (busy) {
+                            const done = a.completed + a.failed;
+                            document.getElementById('approvalDone').innerText = done;
+                            document.getElementById('approvalTotal').innerText = a.total;
+                            document.getElementById('approvalBar').style.width = (a.total ? done * 100 / a.total : 0) + '%';
+                            delay = 1500;
+                        }
+                    }
+
+                    // Wait for approvals to finish so the page reloads once, not once per file.
+                    // Also don't reload while a menu is open.
+                    if (data.signature !== signature && !busy && !document.querySelector('.dropdown-menu.show')) {
                         window.location.reload();
                         return;
                     }
@@ -532,5 +632,44 @@
         }
 
         setTimeout(poll, 1500);
+    })();
+</script>
+
+<script>
+    (function () {
+        const checks = Array.from(document.querySelectorAll('.queue-check'));
+        const all = document.getElementById('queueSelectAll');
+        const count = document.getElementById('queueSelectedCount');
+        if (!all) return;
+        let last = null;
+
+        function update() {
+            const selected = checks.filter(c => c.checked);
+            count.innerText = selected.length;
+            document.querySelectorAll('.queue-needs-selection').forEach(b => b.disabled = selected.length === 0);
+            checks.forEach(c => c.closest('.card').classList.toggle('queue-selected', c.checked));
+            all.checked = checks.length > 0 && selected.length === checks.length;
+            all.indeterminate = selected.length > 0 && !all.checked;
+            try { sessionStorage.setItem('queueSelection', JSON.stringify(selected.map(c => c.value))); } catch { }
+        }
+
+        // Restore the selection after a reload
+        let previous = [];
+        try { previous = JSON.parse(sessionStorage.getItem('queueSelection')) ?? []; } catch { }
+        const previousSet = new Set(previous);
+        checks.forEach(c => c.checked = previousSet.has(c.value));
+
+        checks.forEach(c => c.addEventListener('click', e => {
+            if (e.shiftKey && last && last !== c) {
+                const a = checks.indexOf(last), b = checks.indexOf(c);
+                const [from, to] = a < b ? [a, b] : [b, a];
+                for (let i = from; i <= to; i++) checks[i].checked = c.checked;
+            }
+            last = c;
+            update();
+        }));
+
+        all.addEventListener('change', () => { checks.forEach(c => c.checked = all.checked); update(); });
+        update();
     })();
 </script>
