@@ -12,18 +12,23 @@ namespace Siphon.Pages
         private readonly UserService _userService;
         private readonly DownloadManager _downloadManager;
         private readonly RetentionService _retentionService;
+        private readonly ProviderService _providerService;
+        // constructor: add parameter  ProviderService providerService
+        // constructor body:           _providerService = providerService;
         private readonly string _dirsConfigPath;
 
         public SettingsModel(
             IWebHostEnvironment env,
             UserService userService,
             DownloadManager downloadManager,
-            RetentionService retentionService)
+            RetentionService retentionService,
+            ProviderService providerService)
         {
             _env = env;
             _userService = userService;
             _downloadManager = downloadManager;
             _retentionService = retentionService;
+            _providerService = providerService;
             _dirsConfigPath = Path.Combine(Directory.GetCurrentDirectory(), "Config", "extra_dirs.json");
         }
 
@@ -42,6 +47,8 @@ namespace Siphon.Pages
         [BindProperty] public bool ApprovedRetentionEnabled { get; set; }
         [BindProperty] public double HeatmapSensitivity { get; set; }
         [BindProperty] public bool LookupPreviewGeneration { get; set; }
+        [BindProperty] public List<string> Providers { get; set; } = new();
+        public string ExtensionApiKey { get; set; } = "";
 
         public void OnGet()
         {
@@ -77,6 +84,8 @@ namespace Siphon.Pages
                 DefaultApprovedDirName = userConfig.DefaultApprovedDirDisplayName;
                 HeatmapSensitivity = userConfig.heatmapSensitivity;
                 LookupPreviewGeneration = userConfig.LookupPreviewGenerationEnabled;
+                Providers = _providerService.GetProviders();
+                ExtensionApiKey = _userService.GetExtensionApiKey();
             }
 
             // 2. Load Existing Directories
@@ -188,6 +197,8 @@ namespace Siphon.Pages
                 }
             }
 
+            _providerService.SetProviders(Providers ?? new List<string>());
+
             // 4. Broadcast Updates
             _retentionService.UpdateTimerInterval();
             _downloadManager.ReloadConfig();
@@ -202,6 +213,13 @@ namespace Siphon.Pages
             string invalidChars = Regex.Escape(new string(Path.GetInvalidFileNameChars()));
             string invalidRe = string.Format(@"[{0}]+", invalidChars);
             return Regex.Replace(name, invalidRe, "_").Trim();
+        }
+
+        public IActionResult OnPostRegenerateKey()
+        {
+            _userService.GenerateExtensionApiKey();
+            TempData["Message"] = "New extension API key generated. Update it in the browser extension.";
+            return RedirectToPage();
         }
     }
 }

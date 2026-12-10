@@ -143,6 +143,7 @@ namespace Siphon.Services
 
                     if (job.Url.Contains("rule34video.com"))
                     {
+                        title = ExtractRule34VideoTitle(job.Url);
                         // Use the job ID to name the file locally
                         thumb = await TryDownloadRule34ThumbnailAsync(job.Url, job.Id);
                     }
@@ -187,6 +188,14 @@ namespace Siphon.Services
                     _logger.LogWarning($"yt-dlp metadata fetch failed with exit code, still attempting to get thrid party video info {process.ExitCode}");
                     string thumb = null;
                     string title = null;
+
+                    if (job.Url.Contains("rule34video.com"))
+                    {
+                        title = ExtractRule34VideoTitle(job.Url);
+                        // Use the job ID to name the file locally
+                        thumb = await TryDownloadRule34ThumbnailAsync(job.Url, job.Id);
+                    }
+
                     if (job.Url.Contains("hanime.tv"))
                     {
                         title = ExtractHanimeTitleFromUrl(job.Url);
@@ -221,6 +230,7 @@ namespace Siphon.Services
 
                     if (!string.IsNullOrWhiteSpace(title)) job.Filename = SharedScraperLogic.SanitizeFileName(title, _downloadPath);
                     if (!string.IsNullOrWhiteSpace(thumb)) job.ThumbnailUrl = thumb;
+                    
                     _logger.LogInformation("Third Party Info Fetch Completed");
                 }
             }
@@ -697,13 +707,15 @@ const heading = document.querySelector('h1.text-subs');
                 _logger.LogInformation($"Failed to extract ID. Using default icon.");
             }
 
+            // add as a last candidate (the page's own JSON-LD thumbnail uses this name):
             string[] suffixes =
             {
                 "preview_720p.mp4.jpg",
                 "preview_1080p.mp4.jpg",
                 "preview_480p.mp4.jpg",
                 "preview_360p.mp4.jpg",
-                "preview.mp4.jpg"
+                "preview.mp4.jpg",
+                "preview.jpg"
             };
 
             // 4. Configure Tor Proxy Client
@@ -712,6 +724,11 @@ const heading = document.querySelector('h1.text-subs');
                 var proxy = new WebProxy("socks5://127.0.0.1:9050");
                 var handler = new HttpClientHandler { Proxy = proxy };
                 using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
+
+                // after creating the client:
+                client.DefaultRequestHeaders.UserAgent.ParseAdd(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+                client.DefaultRequestHeaders.Referrer = new Uri(videoUrl);
 
                 // A. Try specific previews if we have an ID
                 if (baseUrl != null)
@@ -740,6 +757,7 @@ const heading = document.querySelector('h1.text-subs');
                                 _logger.LogInformation($"Downloaded preview to {localFileName}");
                                 return $"/PreviewImages/{localFileName}";
                             }
+                            else _logger.LogWarning($"Preview candidate {candidateUrl} returned {(int)response.StatusCode}");
                         }
                         catch { /* Try next suffix */ }
                     }
@@ -768,6 +786,11 @@ const heading = document.querySelector('h1.text-subs');
 
             // Absolute failsafe if Tor fails entirely
             return "/favicon.ico";
+        }
+
+        private string ExtractRule34VideoTitle(string url)
+        {
+            return url.Split('/').ElementAtOrDefault(5)?.Replace("-", " ") ?? "Unknown_Rule34_Video";
         }
 
         private async Task<string> GetKemonoThumbnailAsync(string url, string sessionCookie)

@@ -1,6 +1,7 @@
-﻿using System.Security.Cryptography;
+﻿using Microsoft.AspNetCore.Cryptography.KeyDerivation;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
-using Microsoft.AspNetCore.Cryptography.KeyDerivation;
 
 namespace Siphon.Services
 {
@@ -18,6 +19,7 @@ namespace Siphon.Services
         public bool ApprovedRetentionEnabled { get; set; } = true;
         public double heatmapSensitivity { get; set; } = 2.7;
         public bool LookupPreviewGenerationEnabled { get; set; } = true;
+        public string ExtensionApiKey { get; set; }
     }
 
     public class UserService
@@ -202,6 +204,24 @@ namespace Siphon.Services
             var dir = Path.GetDirectoryName(_configPath);
             if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
             File.WriteAllText(_configPath, json);
+        }
+
+        public string GetExtensionApiKey() => GetUserConfig()?.ExtensionApiKey ?? "";
+
+        public string GenerateExtensionApiKey()
+        {
+            var config = GetUserConfig();
+            if (config == null) return "";
+            config.ExtensionApiKey = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+            SaveConfig(config);
+            return config.ExtensionApiKey;
+        }
+
+        public bool ValidateExtensionApiKey(string key)
+        {
+            var stored = GetExtensionApiKey();
+            if (string.IsNullOrEmpty(stored) || string.IsNullOrEmpty(key)) return false;
+            return CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(stored), Encoding.UTF8.GetBytes(key));
         }
     }
 }

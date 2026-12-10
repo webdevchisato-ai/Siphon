@@ -131,17 +131,18 @@ namespace Siphon.Services.LegacyDownloaders.Video
                         var read = 0;
                         var totalRead = 0L;
                         var sw = System.Diagnostics.Stopwatch.StartNew();
+                        var lastReportMs = 0L;   // NEW
 
-                        // Pass token to ReadAsync
                         while ((read = await source.ReadAsync(buf, 0, buf.Length, token)) > 0)
                         {
-                            // Pass token to WriteAsync
                             await dest.WriteAsync(buf, 0, read, token);
                             totalRead += read;
 
-                            // Update Job Status periodically (every ~512KB)
-                            if (totalRead % (1024 * 512) == 0)
+                            // Update at most twice a second, regardless of how the server chunks the data
+                            if (sw.ElapsedMilliseconds - lastReportMs >= 500)
                             {
+                                lastReportMs = sw.ElapsedMilliseconds;
+
                                 double mb = totalRead / 1024.0 / 1024.0;
                                 double sec = sw.Elapsed.TotalSeconds;
                                 if (sec <= 0) sec = 0.001;
@@ -158,7 +159,7 @@ namespace Siphon.Services.LegacyDownloaders.Video
                                 }
                                 else
                                 {
-                                    double pct = (double)totalRead / total * 100;
+                                    double pct = Math.Min(100, (double)totalRead / total * 100);
                                     job.Progress = pct;
                                     job.Status = $"{pre}Downloading";
                                 }

@@ -20,6 +20,9 @@ namespace Siphon
 
             // Add services to the container.
             builder.Services.AddSingleton<UserService>();
+            builder.Services.AddSingleton<ProviderService>();
+            builder.Services.AddCors(o => o.AddPolicy("SiphonExtension", p =>
+                p.AllowAnyOrigin().AllowAnyMethod().WithHeaders("X-Siphon-Key", "Content-Type")));
             builder.Services.AddSingleton<DownloadManager>();
             builder.Services.AddTransient<VideoDownloader>();
             builder.Services.AddSingleton<PreviewGenerator>();
@@ -88,6 +91,7 @@ namespace Siphon
             app.UseHttpsRedirection();
             app.UseStaticFiles();
             app.UseRouting();
+            app.UseCors();
 
             app.UseAuthentication();
             app.UseAuthorization();
@@ -117,9 +121,45 @@ namespace Siphon
             app.MapRazorPages()
                .WithStaticAssets();
 
+            var extApi = app.MapGroup("/api/extension")
+            .AddEndpointFilter(async (ctx, next) =>
+            {
+                var users = ctx.HttpContext.RequestServices.GetRequiredService<UserService>();
+                var key = ctx.HttpContext.Request.Headers["X-Siphon-Key"].ToString();
+                if (!users.ValidateExtensionApiKey(key))
+                    return Results.Json(new { success = false, error = "Invalid or missing API key." }, statusCode: 401);
+                return await next(ctx);
+            })
+            .RequireCors("SiphonExtension")
+            .AllowAnonymous();
+
+            // Endpoint 1: provider domains (also used by the extension as its "test connection" call)
+            extApi.MapGet("/providers", (ProviderService providers) =>
+                Results.Json(new { success = true, providers = providers.GetProviders() }));
+
+            // Endpoint 2: queue a download, same path as the download UI
+            extApi.MapPost("/download", (ExtensionDownloadRequest req, DownloadManager downloadManager, ArchiverService archiver, ILogger<Program> log) =>
+            {
+                var url = req?.Url?.Trim();
+                if (string.IsNullOrEmpty(url) || !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+                    (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+                    return Results.BadRequest(new { success = false, error = "A valid http(s) URL is required." });
+
+                if (archiver.DownloadExists(url) && !req!.Force)
+                    return Results.Json(new { success = false, alreadyArchived = true, message = "Already archived." }, statusCode: 409);
+
+                if (req!.Force) archiver.RemoveDownloadArchive(url);
+
+                var jobId = downloadManager.QueueUrl(url);
+                log.LogInformation($"Extension queued {url} [Job {jobId}]");
+                return Results.Ok(new { success = true, jobId });
+            });
+
             app.Run();
         }
     }
+
+    public record ExtensionDownloadRequest(string? Url, bool Force = false);
 
     public static class JsonHandler
     {

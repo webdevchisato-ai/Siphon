@@ -106,12 +106,20 @@ namespace Siphon.Services
             return _jobs.Values;
         }
 
-        public void QueueUrl(string url)
+        public string QueueUrl(string url)
         {
+            var existing = _jobs.Values.FirstOrDefault(j => j.Url == url && !j.CompletedAt.HasValue && !j.IsCancelled);
+            if (existing != null)
+            {
+                _logger.LogInformation($"Job already active for {url} [ID: {existing.Id}]");
+                return existing.Id;
+            }
+
             var job = new DownloadJob { Url = url };
             _jobs.TryAdd(job.Id, job);
             _logger.LogInformation($"Job queued: {url} [ID: {job.Id}]");
             Task.Run(() => ProcessJob(job));
+            return job.Id;
         }
 
         public void CancelJob(string id)

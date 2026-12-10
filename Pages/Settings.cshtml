@@ -185,6 +185,37 @@
                             </button>
                         </div>
 
+                        <h6 class="text-uppercase text-muted fw-bold mb-3 small border-bottom pb-2 mt-5">Browser Extension</h6>
+                        <div class="mb-4">
+                            <label class="form-label fw-bold small mb-2">API Key</label>
+                            <div class="input-group mb-2">
+                                <input type="text" class="form-control font-monospace" id="ext-key" value="@Model.ExtensionApiKey" readonly placeholder="No key generated yet" />
+                                <button class="btn btn-outline-secondary" type="button" onclick="document.getElementById('ext-key').select(); document.execCommand('copy');">
+                                    <i class="bi bi-clipboard"></i>
+                                </button>
+                                <button class="btn btn-outline-danger" type="submit" asp-page-handler="RegenerateKey" formnovalidate
+                                        onclick="return confirm('Generate a new key? The extension stops working until you update it.')">
+                                    <i class="bi bi-arrow-repeat"></i> Generate
+                                </button>
+                            </div>
+                            <small class="text-muted"><i class="bi bi-info-circle"></i> Paste this into the extension settings. Generating a new key invalidates the old one.</small>
+                        </div>
+                        <div class="mb-4">
+                            <label class="form-label fw-bold small mb-2">Extension Providers (domains)</label>
+                            <div id="provider-container">
+                                @foreach (var p in Model.Providers)
+                                {
+                                    <div class="input-group mb-2">
+                                        <input type="text" class="form-control" name="Providers" value="@p" />
+                                        <button class="btn btn-outline-danger" type="button" onclick="this.parentElement.remove()"><i class="bi bi-x-lg"></i></button>
+                                    </div>
+                                }
+                            </div>
+                            <button type="button" class="btn btn-outline-primary btn-sm mt-2" onclick="addProviderInput()">
+                                <i class="bi bi-plus-lg"></i> Add Provider
+                            </button>
+                        </div>
+
                         <div class="d-grid gap-3 mt-5">
                             <button type="submit" class="btn btn-primary btn-lg py-3 shadow-sm">
                                 <i class="bi bi-arrow-repeat me-2"></i> Save & Apply Settings
