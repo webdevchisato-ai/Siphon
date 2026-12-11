@@ -92,6 +92,8 @@ namespace Siphon.Services
                     await new MissavDownloader(_downloadPath, job.Url, job, _javinfoApiKey, _logger, _env).Download(token);
                 else if (job.Url.Contains("bunkr.cr"))
                     await new BunkrDownloader(_downloadPath, job.Url, job).Download(token);
+                else if (job.Url.Contains("balbums.st"))
+                    await new BalbumsDownloader(_downloadPath, job.Url, job).Download(token);
                 else
                     await new UniversalDownloader(_downloadPath, job.Url, job).Download(token);
 
@@ -180,6 +182,12 @@ namespace Siphon.Services
                         thumb = await TryGetBunkrThumbnail(job.Url, _logger);
                     }
 
+                    if (job.Url.Contains("balbums.st"))
+                    {
+                        title = await TryGetBalbumsTitle(job.Url, _logger);
+                        thumb = await TryGetBalbumsThumbnail(job.Url, _logger);
+                    }
+
                     if (!string.IsNullOrWhiteSpace(title)) job.Filename = SharedScraperLogic.SanitizeFileName(title, _downloadPath);
                     if (!string.IsNullOrWhiteSpace(thumb)) job.ThumbnailUrl = thumb;
                 }
@@ -226,6 +234,12 @@ namespace Siphon.Services
                     {
                         title = await TryGetBunkrTitle(job.Url, _logger);
                         thumb = await TryGetBunkrThumbnail(job.Url, _logger);
+                    }
+
+                    if (job.Url.Contains("balbums.st"))
+                    {
+                        title = await TryGetBalbumsTitle(job.Url, _logger);
+                        thumb = await TryGetBalbumsThumbnail(job.Url, _logger);
                     }
 
                     if (!string.IsNullOrWhiteSpace(title)) job.Filename = SharedScraperLogic.SanitizeFileName(title, _downloadPath);
@@ -567,7 +581,7 @@ const match = poster && getComputedStyle(poster).backgroundImage.match(/^url\(["
             }
             catch (Exception ex)
             {
-                logger.LogError($"[HentaiDude] Error extracting thumbnail: {ex.Message}");
+                logger.LogError($"[Bunkr] Error extracting thumbnail: {ex.Message}");
                 if (browser != null && !browser.IsClosed) await browser.CloseAsync();
                 return null;
             }
@@ -648,7 +662,170 @@ const heading = document.querySelector('h1.text-subs');
             }
             catch (Exception ex)
             {
-                logger.LogError($"[HentaiDude] Error extracting title: {ex.Message}");
+                logger.LogError($"[Bunkr] Error extracting title: {ex.Message}");
+                if (browser != null && !browser.IsClosed) await browser.CloseAsync();
+                return null;
+            }
+        }
+
+        public async Task<string> TryGetBalbumsThumbnail(string videoUrl, ILogger logger)
+        {
+            // Implementation for fetching Balbums thumbnail
+            logger.LogInformation($"[Balbums] Attempting to extract thumbnail");
+
+            IBrowser browser = null;
+            string thumbnailUrl = null;
+
+            // Use default UA if not provided
+            string UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36";
+
+            await new BrowserFetcher().DownloadAsync();
+            browser = await Puppeteer.LaunchAsync(new LaunchOptions
+            {
+                Headless = true,
+                Args = new[] { "--no-sandbox", "--disable-setuid-sandbox" }
+            });
+
+            try
+            {
+                try
+                {
+                    await new BrowserFetcher().DownloadAsync();
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError($"Error downloading browser binaries: {ex.Message}");
+                    return null;
+                }
+
+                using (var page = await browser.NewPageAsync())
+                {
+                    await page.SetUserAgentAsync(UserAgent);
+
+                    logger.LogInformation("[Balbums] Navigating to page for thumbnail...");
+
+                    await page.GoToAsync(videoUrl, new NavigationOptions
+                    {
+                        WaitUntil = new[] { WaitUntilNavigation.DOMContentLoaded },
+                        Timeout = 30000
+                    });
+
+                    // 5. Check if blocked
+                    string pageTitle = await page.GetTitleAsync();
+                    if (pageTitle.Contains("Just a moment") || pageTitle.Contains("Attention Required"))
+                    {
+                        logger.LogError("[Balbums] Cloudflare blocked thumbnail extraction.");
+                        return null;
+                    }
+
+                    await page.WaitForFunctionAsync(@"() => {
+const poster = document.querySelector('.plyr__poster');
+                return poster && getComputedStyle(poster).backgroundImage.startsWith('url(');
+                }", new WaitForFunctionOptions { Timeout = 10000 });
+
+                    thumbnailUrl = await page.EvaluateFunctionAsync<string>(@"() => {
+const poster = document.querySelector('.plyr__poster');
+const match = poster && getComputedStyle(poster).backgroundImage.match(/^url\([""']?(.*?)[""']?\)$/);
+                return match ? match[1] : '';
+                }");
+                }
+
+                if (!string.IsNullOrEmpty(thumbnailUrl))
+                {
+                    logger.LogInformation($"[Balbums] Extracted thumbnail URL: {thumbnailUrl}");
+                }
+                else
+                {
+                    logger.LogWarning("[Balbums] Could not find a thumbnail in the page metadata.");
+                }
+
+                await browser.CloseAsync();
+                return thumbnailUrl;
+            }
+            catch (Exception ex)
+            {
+                logger.LogError($"[Balbums] Error extracting thumbnail: {ex.Message}");
+                if (browser != null && !browser.IsClosed) await browser.CloseAsync();
+                return null;
+            }
+        }
+
+        public async Task<string> TryGetBalbumsTitle(string videoUrl, ILogger logger)
+        {
+            // Implementation for fetching Bunkr thumbnail
+            logger.LogInformation($"[Balbums] Attempting to extract title");
+
+            IBrowser browser = null;
+            string title = null;
+
+            // Use default UA if not provided
+            string UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36";
+
+            await new BrowserFetcher().DownloadAsync();
+            browser = await Puppeteer.LaunchAsync(new LaunchOptions
+            {
+                Headless = true,
+                Args = new[] { "--no-sandbox", "--disable-setuid-sandbox" }
+            });
+
+            try
+            {
+                try
+                {
+                    await new BrowserFetcher().DownloadAsync();
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError($"Error downloading browser binaries: {ex.Message}");
+                    return null;
+                }
+
+                using (var page = await browser.NewPageAsync())
+                {
+                    await page.SetUserAgentAsync(UserAgent);
+
+                    logger.LogInformation("[Balbums] Navigating to page for title...");
+
+                    await page.GoToAsync(videoUrl, new NavigationOptions
+                    {
+                        WaitUntil = new[] { WaitUntilNavigation.DOMContentLoaded },
+                        Timeout = 30000
+                    });
+
+                    // 5. Check if blocked
+                    string pageTitle = await page.GetTitleAsync();
+                    if (pageTitle.Contains("Just a moment") || pageTitle.Contains("Attention Required"))
+                    {
+                        logger.LogError("[Balbums] Cloudflare blocked title extraction.");
+                        return null;
+                    }
+
+                    await page.WaitForFunctionAsync(@"() => {
+const poster = document.querySelector('.plyr__poster');
+                return poster && getComputedStyle(poster).backgroundImage.startsWith('url(');
+                }", new WaitForFunctionOptions { Timeout = 10000 });
+
+                    title = await page.EvaluateFunctionAsync<string>(@"() => {
+const heading = document.querySelector('h1.text-subs');
+                return heading ? heading.textContent.trim() : '';
+                }");
+                }
+
+                if (!string.IsNullOrEmpty(title))
+                {
+                    logger.LogInformation($"[Balbums] Extracted title URL: {title}");
+                }
+                else
+                {
+                    logger.LogWarning("[Balbums] Could not find a title in the page metadata.");
+                }
+
+                await browser.CloseAsync();
+                return title;
+            }
+            catch (Exception ex)
+            {
+                logger.LogError($"[Balbums] Error extracting title: {ex.Message}");
                 if (browser != null && !browser.IsClosed) await browser.CloseAsync();
                 return null;
             }
