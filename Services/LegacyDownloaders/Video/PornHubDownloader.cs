@@ -21,7 +21,7 @@ namespace Siphon.Services.LegacyDownloaders.Video
 
         public async Task Download(CancellationToken token)
         {
-            int maxRetries = 5;
+            int maxRetries = 1;
 
             for (int attempt = 1; attempt <= maxRetries; attempt++)
             {

@@ -32,6 +32,12 @@ namespace Siphon.Services
         private string _javinfoApiKey = "";
         private string _rule34VideoSession = "";
 
+        private static readonly string[] LegacyHosts =
+        {
+            "eporner.com", "pornhub.com", "hanime.tv", "coomer.st", "kemono.cr", "hentaidude.xxx",
+            "rule34video.com", "rule34.xxx", "reddit.com", "coomerfans.com", "missav.ws", "bunkr.cr", "balbums.st"
+        };
+
         public VideoDownloader(IWebHostEnvironment env, ILogger<VideoDownloader> logger)
         {
             _env = env;
@@ -65,39 +71,97 @@ namespace Siphon.Services
                 job.Status = "yt-dlp failed. Reverting...";
                 await Task.Delay(1000, token);
 
-                if (job.Url.Contains("eporner.com"))
-                    await new EpornerDownloader(_downloadPath, job.Url, job, _phpSessId, _eprns).Download(token);
-                else if (job.Url.Contains("pornhub.com"))
-                    await new PornHubDownloader(_downloadPath, "https://downix.org/?utm_source=pornhubfans.com", job.Url, job).Download(token);
-                else if (job.Url.Contains("hanime.tv"))
-                    await new HanimeDownloader(_downloadPath, job.Url, job, _logger).Download(token);
-                else if (job.Url.Contains("coomer.st"))
-                    await new CoomerDownloader(_downloadPath, job.Url, job, _coomerSession, _logger, _env).Download(token);
-                else if (job.Url.Contains("kemono.cr"))
-                    await new KemonoDownloader(_downloadPath, job.Url, job, _kemonoSession, _logger, _env).Download(token);
-                else if (job.Url.Contains("hentaidude.xxx"))
-                    await new HentaiDudeDownloader(_downloadPath, job.Url, job, _logger, _cfClearance, _mangaViewCookie, _HentaiDudeAgent).Download(token);
-                else if (job.Url.Contains("rule34video.com"))
-                    await new Rule34VideoDownloader(_downloadPath, job.Url, job, _logger, new Dictionary<string, string>
-                    {
+                string url = job.Url;
+                string host = Uri.TryCreate(url, UriKind.Absolute, out var parsed) ? parsed.Host.ToLowerInvariant() : "";
 
-                    }).Download(token);
-                else if (job.Url.Contains("rule34.xxx"))
-                    await new Rule34Downloader(_downloadPath, job.Url, job, _logger, _rule34UserID, _rule34APIKey).Download(token);
-                else if (job.Url.Contains("reddit.com"))
-                    await new RedditDownloader(_downloadPath, job.Url, job, _redditCookie, _logger, _env).Download(token);
-                else if (job.Url.Contains("coomerfans.com"))
-                    await new CoomerFansDownloader(_downloadPath, job.Url, job, _coomerSession, _logger, _env).Download(token);
-                else if (job.Url.Contains("missav.ws"))
-                    await new MissavDownloader(_downloadPath, job.Url, job, _javinfoApiKey, _logger, _env).Download(token);
-                else if (job.Url.Contains("bunkr.cr"))
-                    await new BunkrDownloader(_downloadPath, job.Url, job).Download(token);
-                else if (job.Url.Contains("balbums.st"))
-                    await new BalbumsDownloader(_downloadPath, job.Url, job).Download(token);
+                bool completedViaLegacy = false;
+
+                switch (host)
+                {
+                    case var _ when HostIs(host, "eporner.com"):
+                        completedViaLegacy = await TryLegacyAsync("Eporner", () =>
+                            new EpornerDownloader(_downloadPath, url, job, _phpSessId, _eprns).Download(token));
+                        break;
+
+                    case var _ when HostIs(host, "pornhub.com"):
+                        completedViaLegacy = await TryLegacyAsync("PornHub", () =>
+                            new PornHubDownloader(_downloadPath, "https://downix.org/?utm_source=pornhubfans.com", url, job).Download(token));
+                        break;
+
+                    case var _ when HostIs(host, "hanime.tv"):
+                        completedViaLegacy = await TryLegacyAsync("Hanime", () =>
+                            new HanimeDownloader(_downloadPath, url, job, _logger).Download(token));
+                        break;
+
+                    case var _ when HostIs(host, "coomer.st"):
+                        completedViaLegacy = await TryLegacyAsync("Coomer", () =>
+                            new CoomerDownloader(_downloadPath, url, job, _coomerSession, _logger, _env).Download(token));
+                        break;
+
+                    case var _ when HostIs(host, "kemono.cr"):
+                        completedViaLegacy = await TryLegacyAsync("Kemono", () =>
+                            new KemonoDownloader(_downloadPath, url, job, _kemonoSession, _logger, _env).Download(token));
+                        break;
+
+                    case var _ when HostIs(host, "hentaidude.xxx"):
+                        completedViaLegacy = await TryLegacyAsync("HentaiDude", () =>
+                            new HentaiDudeDownloader(_downloadPath, url, job, _logger, _cfClearance, _mangaViewCookie, _HentaiDudeAgent).Download(token));
+                        break;
+
+                    case var _ when HostIs(host, "rule34video.com"):
+                        completedViaLegacy = await TryLegacyAsync("Rule34Video", () =>
+                            new Rule34VideoDownloader(_downloadPath, url, job, _logger, new Dictionary<string, string>()).Download(token));
+                        break;
+
+                    case var _ when HostIs(host, "rule34.xxx"):
+                        completedViaLegacy = await TryLegacyAsync("Rule34", () =>
+                            new Rule34Downloader(_downloadPath, url, job, _logger, _rule34UserID, _rule34APIKey).Download(token));
+                        break;
+
+                    case var _ when HostIs(host, "reddit.com"):
+                        completedViaLegacy = await TryLegacyAsync("Reddit", () =>
+                            new RedditDownloader(_downloadPath, url, job, _redditCookie, _logger, _env).Download(token));
+                        break;
+
+                    case var _ when HostIs(host, "coomerfans.com"):
+                        completedViaLegacy = await TryLegacyAsync("CoomerFans", () =>
+                            new CoomerFansDownloader(_downloadPath, url, job, _coomerSession, _logger, _env).Download(token));
+                        break;
+
+                    case var _ when HostIs(host, "missav.ws"):
+                        completedViaLegacy = await TryLegacyAsync("Missav", () =>
+                            new MissavDownloader(_downloadPath, url, job, _javinfoApiKey, _logger, _env).Download(token));
+                        break;
+
+                    case var _ when HostIs(host, "bunkr.cr"):
+                        completedViaLegacy = await TryLegacyAsync("Bunkr", () =>
+                            new BunkrDownloader(_downloadPath, url, job).Download(token));
+                        break;
+
+                    case var _ when HostIs(host, "balbums.st"):
+                        completedViaLegacy = await TryLegacyAsync("Balbums", () =>
+                            new BalbumsDownloader(_downloadPath, url, job).Download(token));
+                        break;
+
+                    default:
+                        // No site-specific downloader for this host
+                        break;
+                }
+
+                if (completedViaLegacy)
+                {
+                    job.Status = "Completed via Legacy";
+                }
                 else
-                    await new UniversalDownloader(_downloadPath, job.Url, job).Download(token);
+                {
+                    job.Status = host != "" && IsKnownLegacyHost(host)
+                        ? "Legacy downloader failed. Trying HLS Universal Downloader..."
+                        : "Using HLS Universal Downloader...";
 
-                job.Status = "Completed via Legacy";
+                    await new UniversalDownloader(_downloadPath, url, job, _logger).Download(token);
+                    job.Status = "Completed via HLS Universal Downloader";
+                }
+
                 job.Progress = 100;
             }
             catch (OperationCanceledException)
@@ -107,12 +171,41 @@ namespace Siphon.Services
                     try { File.Delete(job.FinalFilePath); } catch { }
 
                 // Cleanup partials
-                var partials = Directory.GetFiles(_downloadPath, $"*{job.Filename}*.part");
-                foreach (var p in partials) try { File.Delete(p); } catch { }
+                if (!string.IsNullOrEmpty(job.Filename))
+                {
+                    var partials = Directory.GetFiles(_downloadPath, $"*{job.Filename}*.part");
+                    foreach (var p in partials) try { File.Delete(p); } catch { }
+                }
 
                 throw;
             }
         }
+
+        // Runs a site-specific downloader. Returns true on success, false on failure (so the caller can fall back).
+        // A user cancel is rethrown so the job stops instead of falling back.
+        private async Task<bool> TryLegacyAsync(string site, Func<Task> run)
+        {
+            try
+            {
+                await run();
+                return true;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "{Site} legacy downloader failed, falling back to Universal: {Message}", site, ex.Message);
+                return false;
+            }
+        }
+
+        private static bool IsKnownLegacyHost(string host) => LegacyHosts.Any(d => HostIs(host, d));
+
+        // True for the domain itself and any subdomain (www.reddit.com, old.reddit.com, ...)
+        private static bool HostIs(string host, string domain) =>
+            host == domain || host.EndsWith("." + domain);
 
         private async Task FetchMetadata(DownloadJob job, CancellationToken token)
         {
@@ -158,12 +251,12 @@ namespace Siphon.Services
 
                     if (job.Url.Contains("kemono.cr") || job.Url.Contains("kemono.su") || job.Url.Contains("kemono.cu") || job.Url.Contains("kemono.st"))
                     {
-                        thumb = await GetKemonoThumbnailAsync(job.Url, job.Id);
+                        thumb = await GetKemonoThumbnailAsync(job.Url, _kemonoSession);
                     }
 
                     if (job.Url.Contains("coomer.st") || job.Url.Contains("coomer.su") || job.Url.Contains("coomer.cr") || job.Url.Contains("coomer.su"))
                     {
-                        thumb = await GetCoomerThumbnailAsync(job.Url, job.Id);
+                        thumb = await GetCoomerThumbnailAsync(job.Url, _coomerSession);
                     }
 
                     if (job.Url.Contains("hentaidude.xxx"))

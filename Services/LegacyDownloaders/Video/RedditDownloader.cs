@@ -24,6 +24,77 @@ namespace Siphon.Services.LegacyDownloaders.Video
             _env = env;
         }
 
+        // Finds shadow-DOM aware video sources, embeds and RedGIFs posters on the post page
+        private const string ExtractScript = @"() => {
+            const deepAll = (selector, root = document) => {
+                let out = Array.from(root.querySelectorAll(selector));
+                root.querySelectorAll('*').forEach(el => {
+                    if (el.shadowRoot) out = out.concat(deepAll(selector, el.shadowRoot));
+                });
+                return out;
+            };
+
+            let urls = [];
+
+            // 1. Native Reddit Video
+            deepAll('shreddit-player source, video source').forEach(source => {
+                if (source.src) urls.push(source.src);
+            });
+
+            // 2. Shreddit Post content-href (Catch-all for embeds like RedGIFs)
+            const post = document.querySelector('shreddit-post');
+            if (post) {
+                const contentHref = post.getAttribute('content-href');
+                if (contentHref) urls.push(contentHref);
+            }
+
+            // 3. Fallback to shreddit-screenview-data
+            const screenData = document.querySelector('shreddit-screenview-data');
+            if (screenData) {
+                try {
+                    const data = JSON.parse(screenData.getAttribute('data'));
+                    if (data && data.post && data.post.url) urls.push(data.post.url);
+                } catch (e) {}
+            }
+
+            // 4. RedGIFs players: the <video> src is a blob: URL (not downloadable), but the
+            //    poster image is named after the RedGIFs ID, so use that to find the real file
+            deepAll('video[poster]').forEach(v => {
+                const poster = v.getAttribute('poster');
+                if (poster && poster.includes('redgifs.com')) urls.push(poster);
+            });
+            deepAll('iframe').forEach(f => {
+                if (f.src && f.src.includes('redgifs.com')) urls.push(f.src);
+            });
+
+            // Filter for common video domains/extensions
+            const filteredUrls = urls.filter(url =>
+                url.includes('v.redd.it') ||
+                url.includes('redgifs.com') ||
+                url.endsWith('.mp4') ||
+                url.endsWith('.m3u8') ||
+                url.endsWith('.webm')
+            );
+
+            return [...new Set(filteredUrls)];
+        }";
+
+        private static readonly Regex RedGifsWatch = new(@"redgifs\.com/(?:watch|ifr)/([A-Za-z0-9]+)", RegexOptions.IgnoreCase);
+        private static readonly Regex RedGifsPoster = new(@"media\.redgifs\.com/([A-Za-z0-9]+)(?:-[A-Za-z0-9]+)*\.(?:jpe?g|png|webp)(?:\?.*)?$", RegexOptions.IgnoreCase);
+
+        // Turns any RedGIFs reference (watch page, embed, poster image) into one watch URL
+        // that the resolver can turn into the real HD mp4. Returns null for unusable RedGIFs links.
+        private string NormalizeRedGifsUrl(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url) || !url.Contains("redgifs.com", StringComparison.OrdinalIgnoreCase)) return url;
+
+            var m = RedGifsWatch.Match(url);
+            if (!m.Success) m = RedGifsPoster.Match(url);
+            if (m.Success) return $"https://www.redgifs.com/watch/{m.Groups[1].Value.ToLowerInvariant()}";
+
+            return IsVideo(url) ? url : null; // already a direct media file, or not usable
+        }
+
         public async Task Download(CancellationToken token)
         {
             _job.Status = "Initializing Reddit Browser...";
@@ -69,42 +140,34 @@ namespace Siphon.Services.LegacyDownloaders.Video
 
                     _job.Status = "Extracting metadata...";
 
-                    videoUrls = await page.EvaluateFunctionAsync<string[]>(@"async () => {
-                        let urls = [];
-                        
-                        // 1. Native Reddit Video
-                        const videoSources = document.querySelectorAll('shreddit-player source, video source');
-                        videoSources.forEach(source => {
-                            if (source.src) urls.push(source.src);
-                        });
+                    // Players (especially RedGIFs embeds) load a moment after DOMContentLoaded, so retry for a few seconds
+                    var found = new List<string>();
+                    for (int attempt = 0; attempt < 6 && found.Count == 0; attempt++)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (attempt > 0) await Task.Delay(1500, token);
 
-                        // 2. Shreddit Post content-href (Catch-all for embeds like RedGIFs)
-                        const post = document.querySelector('shreddit-post');
-                        if (post) {
-                            const contentHref = post.getAttribute('content-href');
-                            if (contentHref) urls.push(contentHref);
+                        var fromPage = await page.EvaluateFunctionAsync<string[]>(ExtractScript);
+                        if (fromPage != null) found.AddRange(fromPage);
+
+                        // RedGIFs embeds live in a cross-origin iframe: the frame URL carries the ID,
+                        // and the <video> inside has a poster named after the ID (its src is an undownloadable blob:)
+                        foreach (var frame in page.Frames)
+                        {
+                            if (!frame.Url.Contains("redgifs.com", StringComparison.OrdinalIgnoreCase)) continue;
+
+                            found.Add(frame.Url);
+                            try
+                            {
+                                var posters = await frame.EvaluateFunctionAsync<string[]>(
+                                    "() => Array.from(document.querySelectorAll('video')).map(v => v.getAttribute('poster')).filter(p => p)");
+                                if (posters != null) found.AddRange(posters);
+                            }
+                            catch { /* frame navigated away, ignore */ }
                         }
+                    }
 
-                        // 3. Fallback to shreddit-screenview-data
-                        const screenData = document.querySelector('shreddit-screenview-data');
-                        if (screenData) {
-                            try {
-                                const data = JSON.parse(screenData.getAttribute('data'));
-                                if (data && data.post && data.post.url) urls.push(data.post.url);
-                            } catch (e) {}
-                        }
-                        
-                        // Filter for common video domains/extensions
-                        const filteredUrls = urls.filter(url => 
-                            url.includes('v.redd.it') || 
-                            url.includes('redgifs.com') || 
-                            url.endsWith('.mp4') || 
-                            url.endsWith('.m3u8') || 
-                            url.endsWith('.webm')
-                        );
-
-                        return [...new Set(filteredUrls)];
-                    }");
+                    videoUrls = found.Distinct().ToArray();
                 }
             }
             catch (Exception ex)
@@ -116,7 +179,14 @@ namespace Siphon.Services.LegacyDownloaders.Video
                 if (browser != null) await browser.CloseAsync();
             }
 
-            if (videoUrls == null || videoUrls.Length == 0)
+            // Collapse RedGIFs watch/embed/poster references to one entry per video
+            videoUrls = (videoUrls ?? Array.Empty<string>())
+                .Select(NormalizeRedGifsUrl)
+                .Where(u => !string.IsNullOrEmpty(u))
+                .Distinct()
+                .ToArray();
+
+            if (videoUrls.Length == 0)
                 throw new Exception("No video files or valid embeds found on this Reddit post.");
 
             var videosToDownload = new List<(string Path, string Name)>();
@@ -144,6 +214,16 @@ namespace Siphon.Services.LegacyDownloaders.Video
                 // Process through RedGIFs resolver if applicable before downloading
                 downloadUrl = await SharedScraperLogic.ResolveRedGifsUrlAsync(downloadUrl, token);
 
+                // The resolver hands back the watch page if the API call failed. Downloading that would save HTML.
+                if (downloadUrl.Contains("redgifs.com/watch/", StringComparison.OrdinalIgnoreCase))
+                {
+                    _logger.LogWarning($"Could not resolve RedGIFs link {video.Path}");
+                    _job.Status = $"Failed file {count}: could not resolve RedGIFs link";
+                    await Task.Delay(2000, token);
+                    count++;
+                    continue;
+                }
+
                 string nameWithoutExt = video.Name;
 
                 if (total > 1) nameWithoutExt = $"{nameWithoutExt}_{count}";
@@ -166,7 +246,8 @@ namespace Siphon.Services.LegacyDownloaders.Video
 
                 try
                 {
-                    await SharedScraperLogic.DownloadWithProgressAsync(downloadUrl, fullFilePath, _url, cleanName, 1, _job, token);
+                    string referer = downloadUrl.Contains("redgifs.com", StringComparison.OrdinalIgnoreCase) ? "https://www.redgifs.com/" : _url;
+                    await SharedScraperLogic.DownloadWithProgressAsync(downloadUrl, fullFilePath, referer, cleanName, 1, _job, token);
                     _logger.LogInformation($"Downloaded file {count}/{total}: {finalFileName}");
 
                     if (!ext.Equals(".mp4", StringComparison.OrdinalIgnoreCase))
