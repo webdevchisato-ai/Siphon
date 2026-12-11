@@ -4,9 +4,71 @@
     ViewData["Title"] = "Archive";
 }
 
+<style>
+    tr.archive-selected > td { background-color: rgba(37, 140, 251, 0.12) !important; }
+</style>
+
 <div class="container py-4">
-    <div class="d-flex justify-content-between align-items-center mb-4">
-        <h2><i class="bi bi-archive-fill text-primary"></i> Archive Library</h2>
+    <div class="d-flex justify-content-between align-items-center mb-4 flex-wrap gap-2">
+        <h2 class="mb-0"><i class="bi bi-archive-fill text-primary"></i> Archive Library</h2>
+
+        <div class="d-flex gap-2">
+            <button type="button" class="btn btn-outline-primary" data-bs-toggle="collapse" data-bs-target="#addRecordPanel">
+                <i class="bi bi-plus-lg"></i> Add record
+            </button>
+
+            <form method="post" asp-page-handler="ArchiveAll" class="d-inline">
+                <input type="hidden" name="p" value="@Model.P" />
+                <button type="submit" class="btn btn-primary" @(Model.UnarchivedCount == 0 ? "disabled" : "")
+                        data-confirm="Mark all @Model.UnarchivedCount downloaded record(s) as archived?">
+                    <i class="bi bi-archive-fill"></i> Archive all
+                    @if (Model.UnarchivedCount > 0)
+                    {
+                        <span class="badge bg-light text-primary ms-1">@Model.UnarchivedCount</span>
+                    }
+                </button>
+            </form>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrEmpty(Model.Message))
+    {
+        <div class="alert alert-info alert-dismissible fade show" role="alert">
+            @Model.Message
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+        </div>
+    }
+
+    <div class="collapse mb-4" id="addRecordPanel">
+        <div class="card shadow-sm border-0">
+            <div class="card-body">
+                <h6 class="fw-bold mb-3"><i class="bi bi-plus-circle text-primary"></i> Add a record to the archive</h6>
+                <form method="post" asp-page-handler="AddRecord" class="row g-3">
+                    <div class="col-12 col-lg-6">
+                        <label class="form-label small text-muted mb-1" for="newUrl">URL</label>
+                        <input type="url" class="form-control" id="newUrl" name="newUrl" placeholder="https://..." required />
+                    </div>
+                    <div class="col-12 col-lg-6">
+                        <label class="form-label small text-muted mb-1" for="newFileName">File name <span class="text-muted">(optional, guessed from the URL)</span></label>
+                        <input type="text" class="form-control" id="newFileName" name="newFileName" />
+                    </div>
+                    <div class="col-6 col-lg-3">
+                        <label class="form-label small text-muted mb-1" for="newStatus">Status</label>
+                        <select class="form-select" id="newStatus" name="newStatus">
+                            <option value="archived" selected>Archived</option>
+                            <option value="downloaded">Downloaded</option>
+                        </select>
+                    </div>
+                    <div class="col-6 col-lg-4">
+                        <label class="form-label small text-muted mb-1" for="newDate">Date downloaded <span class="text-muted">(optional)</span></label>
+                        <input type="datetime-local" class="form-control" id="newDate" name="newDate" />
+                    </div>
+                    <div class="col-12 col-lg-5 d-flex align-items-end justify-content-lg-end">
+                        <button type="submit" class="btn btn-success"><i class="bi bi-check-lg"></i> Add to archive</button>
+                    </div>
+                </form>
+            </div>
+        </div>
     </div>
 
     @if (Model.TotalRecords == 0)
@@ -19,12 +81,35 @@
     }
     else
     {
+        <form method="post" id="archiveBulkForm" class="bg-light border rounded-3 shadow-sm p-2 mb-3 d-flex flex-wrap align-items-center gap-2">
+            <input type="hidden" name="p" value="@Model.P" />
+
+            <div class="form-check ms-1 mb-0">
+                <input class="form-check-input" type="checkbox" id="archiveSelectAll" />
+                <label class="form-check-label small" for="archiveSelectAll">Select page</label>
+            </div>
+            <span class="fw-bold small"><span id="archiveSelectedCount">0</span> selected</span>
+
+            <button type="submit" asp-page-handler="SetStatusSelected" name="archived" value="false" class="btn btn-sm btn-success archive-needs-selection">
+                <i class="bi bi-arrow-bar-down"></i> Mark Downloaded
+            </button>
+            <button type="submit" asp-page-handler="SetStatusSelected" name="archived" value="true" class="btn btn-sm btn-info archive-needs-selection">
+                <i class="bi bi-archive-fill"></i> Mark Archived
+            </button>
+            <button type="submit" asp-page-handler="DeleteSelected" class="btn btn-sm btn-danger archive-needs-selection" data-confirm="Remove the selected records from the archive?">
+                <i class="bi bi-trash-fill"></i> Delete selected
+            </button>
+
+            <small class="text-muted ms-auto d-none d-md-inline">Tip: shift-click to select a range</small>
+        </form>
+
         <div class="card shadow-sm border-0 overflow-hidden">
             <div class="table-responsive">
                 <table class="table table-hover align-middle mb-0">
                     <thead class="bg-light">
                         <tr>
-                            <th scope="col" class="ps-4 py-3">Filename</th>
+                            <th scope="col" class="ps-4 py-3" style="width: 1%;"></th>
+                            <th scope="col">Filename</th>
                             <th scope="col">Status</th>
                             <th scope="col">Date Downloaded</th>
                             <th scope="col">Size</th>
@@ -36,7 +121,10 @@
                         @foreach (var file in Model.Files)
                         {
                             <tr>
-                                <td class="ps-4 fw-bold text-primary text-break">
+                                <td class="ps-4">
+                                    <input type="checkbox" class="form-check-input archive-check" name="urls" value="@file.URL" form="archiveBulkForm" />
+                                </td>
+                                <td class="fw-bold text-primary text-break">
                                     <i class="bi bi-file-earmark-zip me-2 text-secondary"></i>
                                     @file.Name
                                 </td>
@@ -56,11 +144,10 @@
                                 <td class="text-muted" style="white-space: nowrap;">
                                     @Model.FormatBytes(file.FileSize)
                                 </td>
-                                <td class="text-muted small"
+                                <td class="text-muted small url-cell"
                                     style="max-width: 300px; cursor: pointer; transition: color 0.2s;"
                                     title="Click to copy"
-                                    onclick="navigator.clipboard.writeText('@file.URL'); this.querySelector('.url-text').innerText = 'Copied!'; setTimeout(() => this.querySelector('.url-text').innerText = '@file.URL', 2000);">
-
+                                    data-url="@file.URL">
                                     <div class="d-flex align-items-center">
                                         <i class="bi bi-link-45deg me-1 flex-shrink-0"></i>
                                         <span class="url-text text-truncate">@file.URL</span>
@@ -71,7 +158,8 @@
                                     <form method="post" asp-page-handler="ToggleArchiveStatus" class="d-inline">
                                         <input type="hidden" name="url" value="@file.URL" />
                                         <input type="hidden" name="p" value="@Model.P" />
-                                        @if (file.IsArchived){
+                                        @if (file.IsArchived)
+                                        {
                                             <button type="submit" class="btn btn btn-success btn-sm" title="Toggle Status">
                                                 <i class="bi bi-arrow-bar-down"></i>
                                             </button>
@@ -82,7 +170,7 @@
                                                 <i class="bi bi-archive-fill"></i>
                                             </button>
                                         }
-                                        </form>
+                                    </form>
                                     <form method="post" asp-page-handler="Delete" onsubmit="return confirm('Are you sure you want to remove this record from the archive?');" class="d-inline">
                                         <input type="hidden" name="url" value="@file.URL" />
                                         <input type="hidden" name="p" value="@Model.P" />
@@ -139,3 +227,51 @@
         </div>
     }
 </div>
+
+<script>
+    (function () {
+        // Confirm prompts on any button with data-confirm
+        document.querySelectorAll('[data-confirm]').forEach(button => {
+            button.addEventListener('click', e => { if (!confirm(button.dataset.confirm)) e.preventDefault(); });
+        });
+
+        // Click a URL to copy it (reads the URL from data-url, so odd characters can't break the script)
+        document.querySelectorAll('.url-cell').forEach(cell => {
+            cell.addEventListener('click', () => {
+                const text = cell.querySelector('.url-text');
+                navigator.clipboard.writeText(cell.dataset.url);
+                text.innerText = 'Copied!';
+                setTimeout(() => text.innerText = cell.dataset.url, 2000);
+            });
+        });
+
+        // Row selection
+        const checks = Array.from(document.querySelectorAll('.archive-check'));
+        const all = document.getElementById('archiveSelectAll');
+        const count = document.getElementById('archiveSelectedCount');
+        if (!all) return;
+        let last = null;
+
+        function update() {
+            const selected = checks.filter(c => c.checked);
+            count.innerText = selected.length;
+            document.querySelectorAll('.archive-needs-selection').forEach(b => b.disabled = selected.length === 0);
+            checks.forEach(c => c.closest('tr').classList.toggle('archive-selected', c.checked));
+            all.checked = checks.length > 0 && selected.length === checks.length;
+            all.indeterminate = selected.length > 0 && !all.checked;
+        }
+
+        checks.forEach(c => c.addEventListener('click', e => {
+            if (e.shiftKey && last && last !== c) {
+                const a = checks.indexOf(last), b = checks.indexOf(c);
+                const [from, to] = a < b ? [a, b] : [b, a];
+                for (let i = from; i <= to; i++) checks[i].checked = c.checked;
+            }
+            last = c;
+            update();
+        }));
+
+        all.addEventListener('change', () => { checks.forEach(c => c.checked = all.checked); update(); });
+        update();
+    })();
+</script>

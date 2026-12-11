@@ -20,11 +20,15 @@ namespace Siphon.Pages
 
         public List<ArchiveItem> Files { get; set; } = new List<ArchiveItem>();
 
+        [TempData]
+        public string? Message { get; set; }
+
         // Pagination Properties
         [BindProperty(SupportsGet = true)]
         public int P { get; set; } = 1;
         public int TotalPages { get; set; }
         public int TotalRecords { get; set; }
+        public int UnarchivedCount { get; set; }
         public const int PageSize = 100;
 
         public void OnGet()
@@ -34,6 +38,10 @@ namespace Siphon.Pages
 
             TotalRecords = _archiverService.GetTotalArchiveCount();
             TotalPages = (int)Math.Ceiling(TotalRecords / (double)PageSize);
+            UnarchivedCount = _archiverService.GetUnarchivedCount();
+
+            // If the last page was emptied by deletes, step back to the new last page
+            if (TotalPages > 0 && P > TotalPages) P = TotalPages;
 
             // Fetch only the 100 records for the current page
             var archivedDownloads = _archiverService.GetPaginatedArchiveContents(P, PageSize);
@@ -67,6 +75,73 @@ namespace Siphon.Pages
             }
 
             return RedirectToPage(new { p = p });
+        }
+
+        // Bulk: set the selected records to Archived (archived = true) or Downloaded (archived = false)
+        public IActionResult OnPostSetStatusSelected(List<string> urls, bool archived, int p)
+        {
+            urls = CleanUrls(urls);
+            if (urls.Count == 0)
+            {
+                Message = "Nothing selected.";
+                return RedirectToPage(new { p });
+            }
+
+            int changed = _archiverService.SetArchivedStatus(urls, archived);
+            Message = $"Marked {changed} record(s) as {(archived ? "Archived" : "Downloaded")}.";
+            return RedirectToPage(new { p });
+        }
+
+        // Bulk: delete the selected records
+        public IActionResult OnPostDeleteSelected(List<string> urls, int p)
+        {
+            urls = CleanUrls(urls);
+            if (urls.Count == 0)
+            {
+                Message = "Nothing selected.";
+                return RedirectToPage(new { p });
+            }
+
+            int removed = _archiverService.RemoveDownloads(urls);
+            Message = $"Deleted {removed} record(s) from the archive.";
+            return RedirectToPage(new { p });
+        }
+
+        // Every "Downloaded" record in the database becomes "Archived"
+        public IActionResult OnPostArchiveAll(int p)
+        {
+            int changed = _archiverService.ArchiveAll();
+            Message = changed == 0 ? "Nothing to archive." : $"Archived {changed} record(s).";
+            return RedirectToPage(new { p });
+        }
+
+        public IActionResult OnPostAddRecord(string newUrl, string newFileName, string newStatus, DateTime? newDate)
+        {
+            newUrl = (newUrl ?? "").Trim();
+
+            if (!Uri.TryCreate(newUrl, UriKind.Absolute, out var uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            {
+                Message = "Enter a valid http(s) URL.";
+                return RedirectToPage(new { p = 1 });
+            }
+
+            string name = string.IsNullOrWhiteSpace(newFileName) ? GuessFileName(uri) : newFileName.Trim();
+            bool added = _archiverService.AddRecord(newUrl, name, newStatus == "archived", newDate, null);
+
+            Message = added ? $"Added \"{name}\" to the archive." : "That URL is already in the archive.";
+
+            // New records sort to the top, so go to page 1 to show it
+            return RedirectToPage(new { p = 1 });
+        }
+
+        private static List<string> CleanUrls(List<string>? urls) =>
+            (urls ?? new List<string>()).Where(u => !string.IsNullOrWhiteSpace(u)).Distinct().ToList();
+
+        private static string GuessFileName(Uri uri)
+        {
+            var last = uri.Segments.Select(s => s.Trim('/')).LastOrDefault(s => s.Length > 0);
+            return string.IsNullOrWhiteSpace(last) ? uri.Host : System.Net.WebUtility.UrlDecode(last);
         }
 
         public string FormatBytes(long? bytes)

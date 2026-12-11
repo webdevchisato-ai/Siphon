@@ -122,6 +122,12 @@ namespace Siphon.Services
             return context.Downloaded.Count();
         }
 
+        public int GetUnarchivedCount()
+        {
+            using var context = _dbFactory.CreateDbContext();
+            return context.Downloaded.Count(d => !d.IsArchived);
+        }
+
         public void RemoveDownloadArchive(string url)
         {
             using var context = _dbFactory.CreateDbContext();
@@ -137,6 +143,19 @@ namespace Siphon.Services
             {
                 _logger.LogWarning($"Could not find download record for {url} to remove.");
             }
+        }
+
+        // Deletes many records in one statement. Returns how many were removed.
+        public int RemoveDownloads(IEnumerable<string> urls)
+        {
+            var list = urls.Distinct().ToList();
+            if (list.Count == 0) return 0;
+
+            using var context = _dbFactory.CreateDbContext();
+            int removed = context.Downloaded.Where(d => list.Contains(d.URL)).ExecuteDelete();
+
+            _logger.LogInformation($"Removed {removed} record(s) from the archive.");
+            return removed;
         }
 
         public bool DownloadExists(string url)
@@ -159,6 +178,64 @@ namespace Siphon.Services
             {
                 _logger.LogWarning($"Could not find download record for {url} to change archived status.");
             }
+        }
+
+        // Sets many records to Archived / Downloaded in one statement. Returns how many changed.
+        public int SetArchivedStatus(IEnumerable<string> urls, bool archived)
+        {
+            var list = urls.Distinct().ToList();
+            if (list.Count == 0) return 0;
+
+            using var context = _dbFactory.CreateDbContext();
+            var now = DateTime.Now;
+            var query = context.Downloaded.Where(d => list.Contains(d.URL));
+
+            int changed = archived
+                ? query.ExecuteUpdate(s => s.SetProperty(d => d.IsArchived, true).SetProperty(d => d.ArchiveDate, now))
+                : query.ExecuteUpdate(s => s.SetProperty(d => d.IsArchived, false));
+
+            _logger.LogInformation($"Marked {changed} record(s) as {(archived ? "archived" : "downloaded")}.");
+            return changed;
+        }
+
+        // Marks every "Downloaded" record as Archived. Returns how many changed.
+        public int ArchiveAll()
+        {
+            using var context = _dbFactory.CreateDbContext();
+            var now = DateTime.Now;
+
+            int changed = context.Downloaded
+                .Where(d => !d.IsArchived)
+                .ExecuteUpdate(s => s.SetProperty(d => d.IsArchived, true).SetProperty(d => d.ArchiveDate, now));
+
+            _logger.LogInformation($"Archived all downloaded records ({changed}).");
+            return changed;
+        }
+
+        // Adds a record by hand. Returns false if the URL is already there.
+        public bool AddRecord(string url, string fileName, bool archived, DateTime? downloadDate, long? fileSize)
+        {
+            using var context = _dbFactory.CreateDbContext();
+
+            if (context.Downloaded.Any(d => d.URL == url))
+            {
+                _logger.LogWarning($"Manual add skipped, {url} already exists.");
+                return false;
+            }
+
+            context.Downloaded.Add(new DownloadObject
+            {
+                URL = url,
+                FileName = fileName,
+                DownloadDate = downloadDate ?? DateTime.Now,
+                ArchiveDate = DateTime.Now,
+                FileSize = fileSize,
+                IsArchived = archived
+            });
+            context.SaveChanges();
+
+            _logger.LogInformation($"Manually added record for {url}.");
+            return true;
         }
 
         public void SeedTestData(int count = 500)
