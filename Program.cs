@@ -139,6 +139,10 @@ namespace Siphon
             extApi.MapGet("/providers", (ProviderService providers) =>
                 Results.Json(new { success = true, providers = providers.GetProviders() }));
 
+            // Endpoint 3: is this URL already in the archive? (same data the Downloader page shows)
+            extApi.MapGet("/check", (string? url, ArchiverService archiver) =>
+                Results.Json(ArchiveInfo(archiver, url?.Trim())));
+
             // Endpoint 2: queue a download, same path as the download UI
             extApi.MapPost("/download", (ExtensionDownloadRequest req, DownloadManager downloadManager, ArchiverService archiver, ILogger<Program> log) =>
             {
@@ -148,7 +152,7 @@ namespace Siphon
                     return Results.BadRequest(new { success = false, error = "A valid http(s) URL is required." });
 
                 if (archiver.DownloadExists(url) && !req!.Force)
-                    return Results.Json(new { success = false, alreadyArchived = true, message = "Already archived." }, statusCode: 409);
+                    return Results.Json(ArchiveInfo(archiver, url), statusCode: 409);
 
                 if (req!.Force) archiver.RemoveDownloadArchive(url);
 
@@ -158,6 +162,34 @@ namespace Siphon
             });
 
             app.Run();
+        }
+
+        private static object ArchiveInfo(ArchiverService archiver, string? url)
+        {
+            var record = string.IsNullOrEmpty(url) ? null : archiver.GetDownload(url);
+            if (record == null || !record.IsArchived)
+                return new { success = true, alreadyArchived = false };
+
+            return new
+            {
+                success = false,
+                alreadyArchived = true,
+                message = "Already archived.",
+                filename = string.IsNullOrWhiteSpace(record.FileName) ? $"Archived_File_{record.Id}" : record.FileName,
+                date = record.ArchiveDate.ToString("g"),
+                size = FormatBytes(record.FileSize)
+            };
+        }
+
+        private static string FormatBytes(long? bytes)
+        {
+            if (!bytes.HasValue) return "Unknown Size";
+            if (bytes.Value == 0) return "0 B";
+            string[] suffixes = { "B", "KB", "MB", "GB", "TB", "PB", "EB" };
+            long v = Math.Abs(bytes.Value);
+            int place = Convert.ToInt32(Math.Floor(Math.Log(v, 1024)));
+            double num = Math.Round(v / Math.Pow(1024, place), 1);
+            return (Math.Sign(bytes.Value) * num) + " " + suffixes[place];
         }
     }
 
