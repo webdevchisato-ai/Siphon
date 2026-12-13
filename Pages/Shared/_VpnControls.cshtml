@@ -1,0 +1,121 @@
+@* VPN selector used by the landing page, the downloader and the lookup. Include once per page. *@
+<div id="vpnControls" class="text-start">
+    @Html.AntiForgeryToken()
+
+    @foreach (var (channel, title) in new[] { ("main", "Main connection"), ("pawchive", "Pawchive connection") })
+    {
+        <div class="vpn-channel border rounded p-2 mb-2 bg-white text-dark" data-channel="@channel">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+                <span class="fw-bold small">@title</span>
+                <span class="badge bg-secondary vpn-state">...</span>
+            </div>
+            <div class="small text-muted mb-2">
+                IP: <span class="vpn-ip font-monospace">...</span> &middot; <span class="vpn-country">...</span>
+            </div>
+            <select class="form-select form-select-sm mb-1 vpn-provider" aria-label="@title provider"></select>
+            <select class="form-select form-select-sm mb-2 vpn-location" aria-label="@title location"></select>
+            <div class="d-flex gap-1">
+                <button type="button" class="btn btn-sm btn-primary flex-fill vpn-connect">Connect</button>
+                <button type="button" class="btn btn-sm btn-outline-primary flex-fill vpn-rotate">
+                    <i class="bi bi-arrow-repeat"></i> Rotate
+                </button>
+            </div>
+            <div class="small text-danger mt-1 vpn-error" aria-live="polite"></div>
+        </div>
+    }
+</div>
+
+<script>
+    (function () {
+        const root = document.getElementById('vpnControls');
+        const token = root.querySelector('input[name="__RequestVerificationToken"]').value;
+        const boxes = Array.from(root.querySelectorAll('.vpn-channel'));
+        let profiles = [];
+        let listKey = '';
+
+        const usable = box => box.dataset.channel === 'pawchive' ? profiles.filter(p => p.kind !== 'Tor') : profiles;
+
+        function fill(select, values, selected) {
+            select.replaceChildren(...values.map(v => new Option(v.text, v.value, false, v.value === selected)));
+        }
+
+        function fillLocations(box, selectedId) {
+            const provider = box.querySelector('.vpn-provider').value;
+            fill(box.querySelector('.vpn-location'),
+                usable(box).filter(p => p.provider === provider).map(p => ({ value: p.id, text: p.location })), selectedId);
+        }
+
+        function show(box, status) {
+            const list = usable(box);
+            const state = box.querySelector('.vpn-state');
+            box.querySelector('.vpn-ip').textContent = status.ip;
+            box.querySelector('.vpn-country').textContent = status.country;
+            box.querySelector('.vpn-error').textContent = status.error || '';
+
+            const busy = status.isBusy || box.dataset.working === '1';
+            state.textContent = busy ? 'Working...' : (status.profileId ? status.provider : 'Not set up');
+            state.className = 'badge vpn-state ' + (busy ? 'bg-warning text-dark' : status.profileId ? 'bg-success' : 'bg-secondary');
+
+            box.querySelector('.vpn-connect').disabled = busy || list.length === 0;
+            box.querySelector('.vpn-rotate').disabled = busy || !status.profileId;
+
+            // Don't undo a choice the user is halfway through making
+            if (box.dataset.dirty === '1') return;
+            const providers = [...new Set(list.map(p => p.provider))];
+            fill(box.querySelector('.vpn-provider'), providers.map(p => ({ value: p, text: p })), status.provider);
+            fillLocations(box, status.profileId);
+        }
+
+        function apply(data) {
+            const key = JSON.stringify(data.profiles);
+            const listChanged = key !== listKey;
+            profiles = data.profiles;
+            listKey = key;
+            boxes.forEach(box => {
+                if (listChanged) delete box.dataset.dirty;
+                show(box, data[box.dataset.channel]);
+            });
+        }
+
+        async function refresh() {
+            // Skip while a dropdown is open so the list isn't rebuilt under the user
+            if (document.activeElement && document.activeElement.matches('#vpnControls select')) return;
+            try {
+                const res = await fetch('/Vpn?handler=Status');
+                if (res.ok) apply(await res.json());
+            } catch (e) { console.error(e); }
+        }
+
+        async function send(box, handler, fields) {
+            box.dataset.working = '1';
+            box.querySelectorAll('button').forEach(b => b.disabled = true);
+            box.querySelector('.vpn-state').textContent = 'Working...';
+            try {
+                const res = await fetch('/Vpn?handler=' + handler, {
+                    method: 'POST',
+                    headers: { 'RequestVerificationToken': token },
+                    body: new URLSearchParams({ channel: box.dataset.channel, ...fields })
+                });
+                if (!res.ok) throw new Error('Request failed (' + res.status + ')');
+                const data = await res.json();
+                delete box.dataset.working;
+                delete box.dataset.dirty;
+                if (document.activeElement) document.activeElement.blur();
+                apply(data);
+            } catch (e) {
+                delete box.dataset.working;
+                box.querySelector('.vpn-error').textContent = e.message;
+            }
+        }
+
+        boxes.forEach(box => {
+            box.querySelector('.vpn-provider').addEventListener('change', () => { box.dataset.dirty = '1'; fillLocations(box); });
+            box.querySelector('.vpn-location').addEventListener('change', () => { box.dataset.dirty = '1'; });
+            box.querySelector('.vpn-connect').addEventListener('click', () => send(box, 'Select', { id: box.querySelector('.vpn-location').value }));
+            box.querySelector('.vpn-rotate').addEventListener('click', () => send(box, 'Rotate', {}));
+        });
+
+        refresh();
+        setInterval(refresh, 3000);
+    })();
+</script>

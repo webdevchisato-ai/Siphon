@@ -8,7 +8,7 @@ namespace Siphon.Services
         {
             "eporner.com", "pornhub.com", "hanime.tv", "coomer.st", "coomer.su", "coomer.cr",
             "kemono.cr", "kemono.su", "kemono.cu", "kemono.st", "hentaidude.xxx",
-            "rule34video.com", "rule34.xxx", "reddit.com", "coomerfans.com", "missav.ws", "bunkr.cr", "balbums.st"
+            "rule34video.com", "rule34.xxx", "reddit.com", "coomerfans.com", "missav.ws", "bunkr.cr", "balbums.st", "pawchive.pw"
         };
 
         private readonly string _path = Path.Combine(Directory.GetCurrentDirectory(), "Config", "providers.json");

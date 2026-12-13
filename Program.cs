@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Newtonsoft.Json;
 using Siphon.Data;
 using Siphon.Services;
+using Siphon.Services.Vpn;
 
 namespace Siphon
 {
@@ -32,14 +33,12 @@ namespace Siphon
             builder.Services.AddSingleton<IVideoConverterService, VideoConverterService>();
             builder.Services.AddSingleton<ConversionManager>();
             builder.Services.AddHostedService(sp => sp.GetRequiredService<ConversionManager>());
-            // Bootstrapper MUST run before TorProxyManager
-            // 1. Register SystemBootstrapper as Singleton (so we can call RestartTorAsync)
-            builder.Services.AddSingleton<SystemBootstrapper>();
-            builder.Services.AddHostedService(p => p.GetRequiredService<SystemBootstrapper>());
+            // Updates yt-dlp on startup
+            builder.Services.AddHostedService<SystemBootstrapper>();
 
-            // 2. Register TorProxyManager as Singleton (so the UI can check status)
-            builder.Services.AddSingleton<TorProxyManager>();
-            builder.Services.AddHostedService(p => p.GetRequiredService<TorProxyManager>());
+            // Tor / WireGuard / SOCKS5 connections (singleton so the UI can switch them)
+            builder.Services.AddSingleton<VpnService>();
+            builder.Services.AddHostedService(p => p.GetRequiredService<VpnService>());
             builder.Services.AddHostedService<RetentionService>();
             builder.Services.AddHostedService<PreviewRecoveryService>();
 

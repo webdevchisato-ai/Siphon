@@ -16,9 +16,9 @@ namespace Siphon.Services.LegacyDownloaders.Video
         private DownloadJob _job;
         private readonly ILogger _logger;
         private readonly Dictionary<string, string> _cookies;
-        private readonly TorProxyManager _proxyManager;
+        private readonly Siphon.Services.Vpn.VpnService _proxyManager;
 
-        public Rule34VideoDownloader(string p, string u, DownloadJob job, ILogger logger, Dictionary<string, string> cookies = null, TorProxyManager proxyManager = null)
+        public Rule34VideoDownloader(string p, string u, DownloadJob job, ILogger logger, Dictionary<string, string> cookies = null, Siphon.Services.Vpn.VpnService proxyManager = null)
         {
             _path = p;
             _url = u;

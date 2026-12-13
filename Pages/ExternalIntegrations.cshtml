@@ -819,20 +819,11 @@
                 <i class="bi bi-reddit"></i> Reddit Registry
             </button>
             <div class="dropdown">
-                <button class="btn btn-outline-success btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">
-                    <i class="bi bi-shield-check"></i> Tor
+                <button class="btn btn-outline-success btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false">
+                    <i class="bi bi-shield-check"></i> VPN
                 </button>
-                <div class="dropdown-menu dropdown-menu-end p-3" style="min-width: 280px;">
-                    <div class="fw-bold mb-2">Tor connection</div>
-                    <div class="small text-muted">IP: <span id="torCurrentIp">@Model.TorCurrentIp</span></div>
-                    <div class="small text-muted mb-3">Country: <span id="torCurrentCountry">@Model.TorCurrentCountry</span></div>
-                    <form id="rotateTorForm" method="post" asp-page-handler="RotateTor">
-                        @Html.AntiForgeryToken()
-                    </form>
-                    <button class="btn btn-success btn-sm w-100" type="button" id="rotateTorButton" onclick="rotateTorIdentity()">
-                        <i class="bi bi-arrow-repeat"></i> New Tor identity
-                    </button>
-                    <div class="small mt-2" id="torMenuStatus" aria-live="polite">@(Model.TorIsRotating ? "Tor is rotating..." : "Tor is ready.")</div>
+                <div class="dropdown-menu dropdown-menu-end p-2" style="min-width: 300px; max-height: 70vh; overflow-y: auto;">
+                    <partial name="_VpnControls" />
                 </div>
             </div>
             <button class="btn btn-outline-secondary btn-sm" type="button" data-bs-toggle="collapse" data-bs-target="#settingsPanel" aria-expanded="false">
@@ -867,6 +858,10 @@
                     <div class="col-md-3">
                         <label class="form-label small text-muted">Session (Kemono)</label>
                         <input type="text" class="form-control" asp-for="_kemonoSession" placeholder="Kemono 'session' cookie..." />
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small text-muted">Session (Pawchive)</label>
+                        <input type="text" class="form-control" asp-for="_pawchiveSession" placeholder="Pawchive 'session' cookie..." />
                     </div>
 
                     <div class="col-md-3">
@@ -937,6 +932,7 @@
                                 <option value="rule34.xxx">Rule34.xxx</option>
                                 <option value="reddit.com">Reddit.com</option>
                                 <option value="kemono.cr">Kemono.cr</option>
+                                <option value="pawchive.pw">Pawchive.pw</option>
                                 <option value="coomer.st">Coomer.st</option>
                             </select>
                         </div>
@@ -945,10 +941,10 @@
                             <label class="form-label small fw-bold">Service</label>
                             <select asp-for="ServiceType" id="serviceSelect" class="form-select form-select-sm">
                                 <option value="all">Global Search (Text)</option>
-                                <option value="patreon" data-site="kemono.cr">Patreon</option>
-                                <option value="fanbox" data-site="kemono.cr">Fanbox</option>
+                                <option value="patreon" data-site="kemono.cr pawchive.pw">Patreon</option>
+                                <option value="fanbox" data-site="kemono.cr pawchive.pw">Fanbox</option>
                                 <option value="gumroad" data-site="kemono.cr">Gumroad</option>
-                                <option value="subscribestar" data-site="kemono.cr">SubscribeStar</option>
+                                <option value="subscribestar" data-site="kemono.cr pawchive.pw">SubscribeStar</option>
                                 <option value="fantia" data-site="kemono.cr">Fantia</option>
                                 <option value="discord" data-site="kemono.cr">Discord</option>
                                 <option value="dlsite" data-site="kemono.cr">DLsite</option>
@@ -1180,34 +1176,6 @@
 </div>
 
 <script>
-    async function rotateTorIdentity() {
-        const button = document.getElementById('rotateTorButton');
-        const status = document.getElementById('torMenuStatus');
-        const token = document.querySelector('#rotateTorForm input[name="__RequestVerificationToken"]');
-
-        button.disabled = true;
-        status.innerText = 'Requesting a new Tor identity...';
-
-        try {
-            const response = await fetch('?handler=RotateTor', {
-                method: 'POST',
-                headers: { 'RequestVerificationToken': token.value }
-            });
-            const result = await response.json();
-            if (!response.ok || !result.success) {
-                throw new Error(result.error || `Tor rotation failed (${response.status}).`);
-            }
-
-            document.getElementById('torCurrentIp').innerText = result.ip;
-            document.getElementById('torCurrentCountry').innerText = result.country;
-            status.innerText = 'Tor identity changed.';
-        } catch (error) {
-            status.innerText = error.message;
-        } finally {
-            button.disabled = false;
-        }
-    }
-
     // --- 0. DYNAMIC FILTER VISIBILITY ---
     const viewModeSelect = document.getElementById('viewModeSelect');
     const artistFilters = document.querySelectorAll('.artist-specific-filter');
@@ -1231,7 +1199,7 @@
                 return;
             }
             const optionSite = option.getAttribute('data-site');
-            if (optionSite === selectedSite) {
+            if (optionSite && optionSite.split(' ').includes(selectedSite)) {
                 option.style.display = 'block';
             } else {
                 option.style.display = 'none';
@@ -1587,9 +1555,6 @@
 
             if (data.type === 'status') {
                 statusMessage.innerText = data.payload;
-                if (data.payload.includes('Tor identity') || data.payload.includes('Rotating Tor')) {
-                    document.getElementById('torMenuStatus').innerText = data.payload;
-                }
             } else if (data.type === 'metaOffset') {
                 const meta = JSON.parse(data.payload);
                 renderPagination(meta);

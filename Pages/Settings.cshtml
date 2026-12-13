@@ -246,6 +246,20 @@
         container.appendChild(div);
     }
 
+    function addProviderInput() {
+        const container = document.getElementById('provider-container');
+        const div = document.createElement('div');
+        div.className = 'input-group mb-2';
+        div.innerHTML = `
+                    <input type="text" class="form-control" name="Providers" placeholder="example.com" />
+                    <button class="btn btn-outline-danger" type="button" onclick="this.parentElement.remove()">
+                        <i class="bi bi-x-lg"></i>
+                    </button>
+                `;
+        container.appendChild(div);
+        div.querySelector('input').focus();
+    }
+
     document.addEventListener("DOMContentLoaded", function () {
         // --- Visibility Toggle Logic ---
         function toggleVisibility(checkboxId, containerId) {

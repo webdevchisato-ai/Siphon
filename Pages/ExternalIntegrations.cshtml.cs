@@ -25,12 +25,12 @@ namespace Siphon.Pages
         private readonly ILogger<CoomerFansAPI> _coomerFansLogger;
         private readonly ILogger<Rule34API> _rule34Logger;
         private readonly ILogger<RedditAPI> _redditLogger;
+        private readonly ILogger<PawchiveAPI> _pawchiveLogger;
         private readonly DownloadManager _downloadManager;
         private readonly IWebHostEnvironment _env;
         private readonly ICompositeViewEngine _viewEngine;
         private readonly ITempDataProvider _tempDataProvider;
         private readonly UserService _userService;
-        private readonly TorProxyManager _torProxyManager;
 
         private readonly string _configPath;
         private readonly string _redditRegistryPath;
@@ -45,6 +45,7 @@ namespace Siphon.Pages
         private const int MaxExtendRounds = 10;
 
         [BindProperty] public string _kemonoSession { get; set; } = "";
+        [BindProperty] public string _pawchiveSession { get; set; } = "";
         [BindProperty] public string _coomerSession { get; set; } = "";
         [BindProperty] public string _rule34UserId { get; set; } = "";
         [BindProperty] public string _rule34ApiKey { get; set; } = "";
@@ -67,12 +68,12 @@ namespace Siphon.Pages
          ILogger<CoomerFansAPI> coomerFansLogger,
          ILogger<Rule34API> rule34Logger,
          ILogger<RedditAPI> redditLogger,
+         ILogger<PawchiveAPI> pawchiveLogger,
          DownloadManager downloadManager,
          IWebHostEnvironment environment,
          ICompositeViewEngine viewEngine,
          ITempDataProvider tempDataProvider,
-         UserService userService,
-         TorProxyManager torProxyManager)
+         UserService userService)
         {
             _logger = logger;
             _kemonoLogger = kemonoLogger;
@@ -80,6 +81,7 @@ namespace Siphon.Pages
             _coomerFansLogger = coomerFansLogger;
             _rule34Logger = rule34Logger;
             _redditLogger = redditLogger;
+            _pawchiveLogger = pawchiveLogger;
             _downloadManager = downloadManager;
             _env = environment;
             _viewEngine = viewEngine;
@@ -87,7 +89,6 @@ namespace Siphon.Pages
             _configPath = Path.Combine(Directory.GetCurrentDirectory(), "Config", "scraper_config.txt");
             _redditRegistryPath = Path.Combine(Directory.GetCurrentDirectory(), "Config", "reddit_registry.json");
             _userService = userService;
-            _torProxyManager = torProxyManager;
 
             LoadConfig();
             EnsureRegistryExists();
@@ -231,33 +232,9 @@ namespace Siphon.Pages
             public string Url { get; set; }
         }
 
-        public string TorCurrentIp => _torProxyManager.CurrentIp;
-        public string TorCurrentCountry => _torProxyManager.CurrentCountry;
-        public bool TorIsRotating => _torProxyManager.IsRotating;
-
         public void OnGet()
         {
             GeneratePreviews = _userService.GetLookupPreviewGenerationStatus();
-        }
-
-        public async Task<IActionResult> OnPostRotateTorAsync()
-        {
-            try
-            {
-                await _torProxyManager.RebuildCircuitAsync();
-                return new JsonResult(new
-                {
-                    success = true,
-                    ip = _torProxyManager.CurrentIp,
-                    country = _torProxyManager.CurrentCountry,
-                    rotating = _torProxyManager.IsRotating
-                });
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Tor identity rotation failed from External Integrations.");
-                return StatusCode(500, new { success = false, error = "Tor identity rotation failed." });
-            }
         }
 
         // --- Reddit Registry Handlers ---
@@ -807,6 +784,14 @@ namespace Siphon.Pages
                                 return new EmptyResult();
                             }
 
+                            if (rawPosts[0].Id != null && rawPosts[0].Id.StartsWith("Pawchive Error"))
+                            {
+                                IsSearchTimeout = true;
+                                timeOutType = TimeOutType.ApiIssue;
+                                await SendEvent("error", rawPosts[0].Id);
+                                return new EmptyResult();
+                            }
+
                             if (rawPosts[0].Id != null && rawPosts[0].Id.Contains("Not Found"))
                             {
                                 IsSearchTimeout = true;
@@ -904,7 +889,7 @@ namespace Siphon.Pages
                         ? $"Discovered {discoveredVideos} video post{(discoveredVideos == 1 ? "" : "s")} in cached results. Processing..."
                         : $"Found {rawPosts.Count} Cached Posts. Processing...");
 
-                    var postsNeedingDuration = rawPosts.Where(p => p.HasVideo && p.VideoDuration == 0).ToList();
+                    var postsNeedingDuration = rawPosts.Where(p => p.HasVideo && p.VideoDuration == 0 && !PawchiveAPI.IsPawchiveUrl(p.FirstVideoUrl)).ToList();
                     if (postsNeedingDuration.Any())
                     {
                         await SendEvent("status", $"Enriching {postsNeedingDuration.Count} cached video items...");
@@ -960,6 +945,7 @@ namespace Siphon.Pages
                     {
                         filtered = filtered.Where(p =>
                          !p.HasVideo ||
+                         PawchiveAPI.IsPawchiveUrl(p.FirstVideoUrl) || // length is never read for Pawchive
                          (p.VideoDuration >= MinVideoLength && p.VideoDuration <= MaxVideoLength)
                         );
                     }
@@ -986,7 +972,8 @@ namespace Siphon.Pages
             // --- VIDEO PREVIEW GENERATION TRIGGER ---
             if (GeneratePreviews == true && !clientDisconnectedToken.IsCancellationRequested)
             {
-                var videoPostsToPreview = Posts?.Where(p => p.HasVideo).ToList() ?? new List<ExternalPost>();
+                // Pawchive limits its file servers to 1 request a second, so no FFmpeg previews there
+                var videoPostsToPreview = Posts?.Where(p => p.HasVideo && !PawchiveAPI.IsPawchiveUrl(p.FirstVideoUrl)).ToList() ?? new List<ExternalPost>();
                 if (videoPostsToPreview.Any())
                 {
                     string previewDir = Path.Combine(cacheFolder, "Previews");
@@ -1281,7 +1268,7 @@ namespace Siphon.Pages
 
         private async Task EnrichWithVideoDurations(List<ExternalPost> posts, Func<string, Task> progressCallback = null)
         {
-            var videoPosts = posts.Where(p => p.HasVideo && p.VideoDuration == 0 && (!string.IsNullOrEmpty(p.FirstVideoUrl) || !string.IsNullOrEmpty(p.ThumbnailUrl))).ToList();
+            var videoPosts = posts.Where(p => p.HasVideo && p.VideoDuration == 0 && !PawchiveAPI.IsPawchiveUrl(p.FirstVideoUrl) && (!string.IsNullOrEmpty(p.FirstVideoUrl) || !string.IsNullOrEmpty(p.ThumbnailUrl))).ToList();
 
             if (!videoPosts.Any()) return;
 
@@ -1347,7 +1334,15 @@ namespace Siphon.Pages
                 TotalPagesHint = -1;
                 TotalPagesExact = false;
 
-                if (site.Contains("kemono"))
+                if (site.Contains("pawchive"))
+                {
+                    var pawchiveApi = new PawchiveAPI(_pawchiveLogger, _pawchiveSession);
+                    var results = await pawchiveApi.FetchPostsAsync(ServiceType, user, offset);
+                    TotalPagesHint = pawchiveApi.LastKnownPageCount;
+                    TotalPagesExact = pawchiveApi.LastPageCountIsExact;
+                    return ConvertToExternalPosts(results);
+                }
+                else if (site.Contains("kemono"))
                 {
                     var kemonoApi = new KemonoAPI(_kemonoLogger, _kemonoSession);
                     var results = await kemonoApi.FetchPostsAsync(ServiceType, user, offset);
@@ -1413,7 +1408,13 @@ namespace Siphon.Pages
         {
             try
             {
-                if (site.Contains("kemono"))
+                if (site.Contains("pawchive"))
+                {
+                    var pawchiveApi = new PawchiveAPI(_pawchiveLogger, _pawchiveSession);
+                    var results = await pawchiveApi.FetchCreatorsAsync();
+                    return (ConvertToExternalCreators(results, "pawchive.pw"), null, 0);
+                }
+                else if (site.Contains("kemono"))
                 {
                     var kemonoApi = new KemonoAPI(_kemonoLogger, _kemonoSession);
                     var results = await kemonoApi.FetchCreatorsAsync();
@@ -1496,6 +1497,40 @@ namespace Siphon.Pages
                 _logger.LogError($"Error running live creator search: {ex.Message}");
                 return new List<ExternalCreator>();
             }
+        }
+
+        private List<ExternalPost> ConvertToExternalPosts(List<PawchiveAPI.PostResult> results)
+        {
+            return results.Select(r => new ExternalPost
+            {
+                Id = r.Id,
+                Title = r.Title,
+                User = r.User,
+                Service = r.Service,
+                ThumbnailUrl = r.ThumbnailUrl,
+                FirstVideoUrl = r.FirstVideoUrl,
+                OriginalUrl = r.OriginalUrl,
+                AttachmentCount = r.AttachmentCount,
+                HasVideo = r.HasVideo,
+                Published = r.Published,
+                VideoDuration = 0
+            }).ToList();
+        }
+
+        private List<ExternalCreator> ConvertToExternalCreators(List<PawchiveAPI.CreatorResult> results, string domain)
+        {
+            return results.Select((r, i) => new ExternalCreator
+            {
+                Id = r.Id,
+                Name = r.Name,
+                Service = r.Service,
+                ProfileIconUrl = r.ProfileIconUrl,
+                Updated = r.Updated,
+                Indexed = r.Indexed,
+                Favorited = r.Favorited,
+                SortIndex = i,
+                OriginalUrl = $"https://{domain}/{r.Service}/user/{r.Id}"
+            }).ToList();
         }
 
         private List<ExternalPost> ConvertToExternalPosts(List<KemonoAPI.PostResult> results)
@@ -1650,7 +1685,7 @@ namespace Siphon.Pages
                 }
             }
 
-            if (!IsVideo(url)) return new JsonResult(new { duration = 0 });
+            if (!IsVideo(url) || PawchiveAPI.IsPawchiveUrl(url)) return new JsonResult(new { duration = 0 });
 
             if (_durationCache.TryGetValue(url, out double cachedDuration))
             {
@@ -1683,6 +1718,23 @@ namespace Siphon.Pages
             if (string.IsNullOrEmpty(url)) return NotFound();
 
             url = System.Web.HttpUtility.HtmlDecode(url);
+
+            if (PawchiveAPI.IsPawchiveUrl(url))
+            {
+                if (IsVideo(url)) return NotFound(); // no frame grabbing from Pawchive's file servers
+
+                try
+                {
+                    var image = await PawchiveAPI.FetchImageAsync(url, HttpContext.RequestAborted);
+                    if (image == null) return NotFound();
+                    return File(image.Value.Data, image.Value.ContentType);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning($"Pawchive image failed: {ex.Message}");
+                    return NotFound();
+                }
+            }
 
             if (IsVideo(url))
             {
@@ -1851,6 +1903,7 @@ namespace Siphon.Pages
                         var trimmed = line.Trim();
                         if (trimmed.StartsWith("COOMER_SESSION=")) _coomerSession = trimmed.Substring(15).Trim();
                         if (trimmed.StartsWith("KEMONO_SESSION=")) _kemonoSession = trimmed.Substring(15).Trim();
+                        if (trimmed.StartsWith("Pawchive_SESSION=")) _pawchiveSession = trimmed.Substring(17).Trim();
                         if (trimmed.StartsWith("PHPSESSID=")) _phpssessid = trimmed.Substring(10).Trim();
                         if (trimmed.StartsWith("EPRNS=")) _eprns = trimmed.Substring(6).Trim();
                         if (trimmed.StartsWith("CF_CLEARANCE=")) _cfClearence = trimmed.Substring(13).Trim();
@@ -1879,6 +1932,7 @@ namespace Siphon.Pages
                     $"EPRNS={_eprns}",
                     $"COOMER_SESSION={_coomerSession}",
                     $"KEMONO_SESSION={_kemonoSession}", // Fixed typo here (was _kemonoLogger in original code)
+                    $"Pawchive_SESSION={_pawchiveSession}",
                     $"THREADS={DOWNLOADERThreads}",
                     $"CF_CLEARANCE={_cfClearence}",
                     $"MANGAVIEW_COOKIE={_mangaViewCookie}",

@@ -1,0 +1,3 @@
+# VPN keys are mounted at runtime, never baked into the image
+Config/vpn/
+Config/vpn.json

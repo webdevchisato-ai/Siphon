@@ -7,6 +7,8 @@
     <UserSecretsId>aeb590b8-5da5-4bbe-aa12-a53851615904</UserSecretsId>
     <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
     <DockerfileContext>.</DockerfileContext>
+    <!-- Debugging only builds this Dockerfile stage (the default is the first one, which is now the wireproxy builder) -->
+    <DockerfileFastModeStage>base</DockerfileFastModeStage>
   </PropertyGroup>
 
   <ItemGroup>
@@ -37,7 +39,6 @@
 
   <ItemGroup>
     <Folder Include="Binaries\javinfo\" />
-    <Folder Include="Config\" />
     <Folder Include="Databases\" />
     <Folder Include="Services\PhotoDownloaders\" />
     <Folder Include="wwwroot\Approved\" />

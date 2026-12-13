@@ -1,4 +1,10 @@
 # ==========================================
+# 0. WIREPROXY (userspace WireGuard -> SOCKS5, used by the VPN selector)
+# ==========================================
+FROM golang:1 AS wireproxy
+RUN CGO_ENABLED=0 GOBIN=/out go install github.com/windtf/wireproxy/cmd/wireproxy@v1.1.2
+
+# ==========================================
 # 1. RUNTIME STAGE (The final container)
 # ==========================================
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
@@ -34,6 +40,8 @@ RUN apt-get update && apt-get install -y \
 
 # Fix: Allow pip to install packages globally (bypassing Ubuntu 24.04 protection)
 RUN rm -f /usr/lib/python3.*/EXTERNALLY-MANAGED
+
+COPY --from=wireproxy /out/wireproxy /usr/local/bin/wireproxy
 
 # Setup Entrypoint Script
 COPY entrypoint.sh /entrypoint.sh

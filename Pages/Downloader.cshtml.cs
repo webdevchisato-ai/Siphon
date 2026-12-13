@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
+using Microsoft.EntityFrameworkCore;
 using Siphon.Services;
 using System;
 using System.Data;
@@ -10,14 +11,12 @@ namespace Siphon.Pages
     public class DownloaderModel : PageModel
     {
         private readonly DownloadManager _downloadManager;
-        private readonly TorProxyManager _torManager;
         private readonly ArchiverService _archiverService;
         private readonly string _configPath;
 
-        public DownloaderModel(DownloadManager downloadManager, TorProxyManager torManager, ArchiverService archiverService)
+        public DownloaderModel(DownloadManager downloadManager, ArchiverService archiverService)
         {
             _downloadManager = downloadManager;
-            _torManager = torManager;
             _archiverService = archiverService;
             _configPath = Path.Combine(Directory.GetCurrentDirectory(), "Config", "scraper_config.txt");
         }
@@ -55,6 +54,7 @@ namespace Siphon.Pages
         [BindProperty] public string RULE34USERID { get; set; }
         [BindProperty] public string REDDITCOOKIE { get; set; }
         [BindProperty] public string _javinfoApiKey { get; set; }
+        [BindProperty] public string _pawchiveSession { get; set; }
 
         public void OnGet()
         {
@@ -123,22 +123,6 @@ namespace Siphon.Pages
             return new JsonResult(new { success = true });
         }
 
-        public IActionResult OnGetTorStatus()
-        {
-            return new JsonResult(new
-            {
-                ip = _torManager.CurrentIp,
-                country = _torManager.CurrentCountry,
-                isRotating = _torManager.IsRotating
-            });
-        }
-
-        public async Task<IActionResult> OnPostResetTor()
-        {
-            _ = _torManager.RebuildCircuitAsync();
-            return new JsonResult(new { success = true, message = "Tor circuit rebuild initiated." });
-        }
-
         // --- Helper Methods ---
 
         private string FormatBytes(long? bytes)
@@ -178,6 +162,7 @@ namespace Siphon.Pages
                         if (trimmed.StartsWith("RULE34_API_KEY=")) RULE34APIKEY = trimmed.Substring(15).Trim();
                         if (trimmed.StartsWith("REDDIT_COOKIE=")) REDDITCOOKIE = trimmed.Substring(14).Trim();
                         if (trimmed.StartsWith("jvi_APIKEY=")) _javinfoApiKey = trimmed.Substring(11).Trim();
+                        if (trimmed.StartsWith("Pawchive_SESSION=")) _pawchiveSession = trimmed.Substring(17).Trim();
                         if (trimmed.StartsWith("THREADS="))
                         {
                             if (int.TryParse(trimmed.Substring(8).Trim(), out int t)) Threads = t;
@@ -205,7 +190,8 @@ namespace Siphon.Pages
                     $"RULE34_USER_ID={RULE34USERID}",
                     $"RULE34_API_KEY={RULE34APIKEY}",
                     $"REDDIT_COOKIE={REDDITCOOKIE}",
-                    $"jvi_APIKEY={_javinfoApiKey}", 
+                    $"jvi_APIKEY={_javinfoApiKey}",
+                    $"Pawchive_SESSION={_pawchiveSession}",
                     "PATH=/app/wwwroot/Pending"
                 };
 

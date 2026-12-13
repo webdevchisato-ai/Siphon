@@ -11,7 +11,7 @@
             <i class="bi bi-gear-fill"></i> Scraper Settings
         </button>
         <button class="btn btn-outline-primary btn-sm" type="button" data-bs-toggle="collapse" data-bs-target="#torPanel" aria-expanded="false">
-            <i class="bi bi-globe"></i> Tor Network
+            <i class="bi bi-globe"></i> VPN Network
         </button>
     </div>
 
@@ -74,6 +74,11 @@
                         <input type="text" class="form-control" asp-for="_javinfoApiKey" placeholder="javinfoAPIKey" />
                     </div>
 
+                    <div class="col-md-3">
+                        <label class="form-label small text-muted">Session (pawchive)</label>
+                        <input type="text" class="form-control" asp-for="_pawchiveSession" placeholder="Pawchive Session..." />
+                    </div>
+
                     <div class="col-md-2">
                         <label class="form-label small text-muted">Thread Limit</label>
                         <input type="number" class="form-control" asp-for="Threads" min="1" max="10" />
@@ -90,30 +95,7 @@
 
     <div class="collapse mb-4" id="torPanel" data-bs-parent=".container">
         <div class="card card-body bg-light border-0 shadow-sm">
-            <div class="d-flex justify-content-between align-items-center mb-3">
-                <h6 class="card-title mb-0">Tor Connection Status</h6>
-                <span id="torIndicator" class="badge bg-secondary">Unknown</span>
-            </div>
-
-            <div class="row align-items-center">
-                <div class="col-md-8">
-                    <div class="d-flex gap-4">
-                        <div>
-                            <small class="text-muted d-block">Current IP</small>
-                            <span id="torIp" class="fw-bold font-monospace fs-5">...</span>
-                        </div>
-                        <div>
-                            <small class="text-muted d-block">Location</small>
-                            <span id="torCountry" class="fw-bold fs-5">...</span>
-                        </div>
-                    </div>
-                </div>
-                <div class="col-md-4 text-end">
-                    <button id="btnResetTor" onclick="resetTor()" class="btn btn-outline-primary">
-                        <i class="bi bi-arrow-repeat"></i> New Identity
-                    </button>
-                </div>
-            </div>
+            <partial name="_VpnControls" />
         </div>
     </div>
 
@@ -212,59 +194,6 @@
         .finally(() => {
             btn.disabled = false;
             btn.innerHTML = originalHtml;
-        });
-    }
-
-    // --- Tor Functions ---
-    function updateTorStatus() {
-        fetch('/Downloader?handler=TorStatus')
-            .then(response => response.json())
-            .then(data => {
-                document.getElementById('torIp').innerText = data.ip;
-                document.getElementById('torCountry').innerText = data.country;
-
-                const indicator = document.getElementById('torIndicator');
-                const btn = document.getElementById('btnResetTor');
-
-                if (data.isRotating) {
-                    indicator.className = 'badge bg-warning text-dark';
-                    indicator.innerText = 'Rotating...';
-                    btn.disabled = true;
-                    btn.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span> Rotating...';
-                } else if (data.country === 'Unknown' || data.country === 'Initializing...') {
-                    indicator.className = 'badge bg-secondary';
-                    indicator.innerText = 'Initializing';
-                    btn.disabled = false;
-                    btn.innerHTML = '<i class="bi bi-arrow-repeat"></i> New Identity';
-                } else {
-                    indicator.className = 'badge bg-success';
-                    indicator.innerText = 'Connected';
-                    btn.disabled = false;
-                    btn.innerHTML = '<i class="bi bi-arrow-repeat"></i> New Identity';
-                }
-            })
-            .catch(console.error);
-    }
-
-    function resetTor() {
-        const btn = document.getElementById('btnResetTor');
-        btn.disabled = true;
-        btn.innerHTML = "Requesting...";
-
-        fetch('?handler=ResetTor', {
-            method: 'POST',
-            headers: {
-                'RequestVerificationToken': document.getElementsByName('__RequestVerificationToken')[0].value
-            }
-        })
-        .then(res => res.json())
-        .then(data => {
-            console.log(data.message);
-        })
-        .catch(err => {
-            console.error(err);
-            btn.disabled = false;
-            btn.innerText = "Error";
         });
     }
 
@@ -408,9 +337,6 @@
                 });
             })
             .catch(err => console.error(err));
-
-        // 2. Update Tor Status
-        updateTorStatus();
 
     }, 1000);
 </script>

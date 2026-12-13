@@ -31,11 +31,12 @@ namespace Siphon.Services
         private string _redditCookie = "";
         private string _javinfoApiKey = "";
         private string _rule34VideoSession = "";
+        private string _pawchiveSession = "";
 
         private static readonly string[] LegacyHosts =
         {
             "eporner.com", "pornhub.com", "hanime.tv", "coomer.st", "kemono.cr", "hentaidude.xxx",
-            "rule34video.com", "rule34.xxx", "reddit.com", "coomerfans.com", "missav.ws", "bunkr.cr", "balbums.st"
+            "rule34video.com", "rule34.xxx", "reddit.com", "coomerfans.com", "missav.ws", "bunkr.cr", "balbums.st", "pawchive.pw"
         };
 
         public VideoDownloader(IWebHostEnvironment env, ILogger<VideoDownloader> logger)
@@ -141,6 +142,11 @@ namespace Siphon.Services
                     case var _ when HostIs(host, "balbums.st"):
                         completedViaLegacy = await TryLegacyAsync("Balbums", () =>
                             new BalbumsDownloader(_downloadPath, url, job).Download(token));
+                        break;
+
+                    case var _ when HostIs(host, "pawchive.pw"):
+                        completedViaLegacy = await TryLegacyAsync("Pawchive", () =>
+                            new PawchiveDownloader(_downloadPath, url, job, _pawchiveSession, _logger, _env).Download(token));
                         break;
 
                     default:
@@ -1336,6 +1342,7 @@ const heading = document.querySelector('h1.text-subs');
                         if (trimmed.StartsWith("RULE34_API_KEY=")) _rule34APIKey = trimmed.Substring(15).Trim();
                         if (trimmed.StartsWith("REDDIT_COOKIE=")) _redditCookie = trimmed.Substring(14).Trim();
                         if (trimmed.StartsWith("jvi_APIKEY=")) _javinfoApiKey = trimmed.Substring(11).Trim();
+                        if (trimmed.StartsWith("Pawchive_SESSION=")) _pawchiveSession = trimmed.Substring(17).Trim();
                     }
                 }
             }

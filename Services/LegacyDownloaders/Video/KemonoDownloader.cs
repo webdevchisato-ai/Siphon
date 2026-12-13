@@ -41,7 +41,12 @@ namespace Siphon.Services.LegacyDownloaders.Video
                 browser = await Puppeteer.LaunchAsync(new LaunchOptions
                 {
                     Headless = true,
-                    Args = new[] { "--no-sandbox", "--disable-setuid-sandbox" }
+                    Args = new[]
+                    {
+                        "--no-sandbox",
+                        "--disable-setuid-sandbox",
+                        "--proxy-server=socks5://127.0.0.1:9050"
+                    }
                 });
 
                 using (var page = await browser.NewPageAsync())
@@ -72,7 +77,7 @@ namespace Siphon.Services.LegacyDownloaders.Video
                     string jsonContent = await page.EvaluateFunctionAsync<string>(@"async () => {
                         const apiPath = '/api/v1' + window.location.pathname;
                         const apiUrl = window.location.origin + apiPath;
-                        
+
                         const response = await fetch(apiUrl);
                         if (!response.ok) throw new Error('API Error: ' + response.status);
                         return await response.text();
@@ -95,7 +100,6 @@ namespace Siphon.Services.LegacyDownloaders.Video
 
             if (rootNode == null) throw new Exception("API returned empty data.");
 
-            // --- CHANGED LOGIC START ---
             var videosToDownload = new List<(string Path, string Name)>();
 
             var mainFile = rootNode["file"];
@@ -126,16 +130,16 @@ namespace Siphon.Services.LegacyDownloaders.Video
                     }
                 }
             }
-            // --- CHANGED LOGIC END ---
 
             if (videosToDownload.Count == 0) throw new Exception("No video files found.");
 
             int count = 1;
             int total = videosToDownload.Count;
+            int succeeded = 0;
+            string lastError = "";
 
             var baseUri = new Uri(_url);
             string downloadBase = $"{baseUri.Scheme}://{baseUri.Host}";
-            string mainFileName = "";
 
             foreach (var video in videosToDownload)
             {
@@ -143,7 +147,7 @@ namespace Siphon.Services.LegacyDownloaders.Video
 
                 string downloadUrl = video.Path.StartsWith("http") ? video.Path : $"{downloadBase}{video.Path}";
 
-                if (video.Name.Contains(".gif"))
+                if (video.Name?.Contains(".gif") == true)
                 {
                     continue;
                 }
@@ -178,23 +182,18 @@ namespace Siphon.Services.LegacyDownloaders.Video
                 }
 
                 if (string.IsNullOrWhiteSpace(nameWithoutExt))
-                {   
+                {
                     nameWithoutExt = $"{_job.Url.Split('/').LastOrDefault()}";
                 }
 
                 string cleanName = SharedScraperLogic.SanitizeFileName(nameWithoutExt, _downloadPath);
 
-                //falback if name in post is not compatable with downloader as post id will be compatable at its an int
-                if (cleanName == "mp4" || cleanName == "mp4.mp4" || cleanName.ToLower() == "mp4".ToLower() || cleanName.ToLower() == "mp4.mp4".ToLower())
+                // Fallback if the name in the post isn't compatible with the downloader; the post id is an int so it will be
+                if (cleanName.ToLower() == "mp4" || cleanName.ToLower() == "mp4.mp4")
                 {
-                    if (count > 1)
-                    {
-                        cleanName = $"{_job.Url.Split('/').LastOrDefault()}_{count}";
-                    }
-                    else
-                    {
-                        cleanName = $"{_job.Url.Split('/').LastOrDefault()}";
-                    }
+                    cleanName = count > 1
+                        ? $"{_job.Url.Split('/').LastOrDefault()}_{count}"
+                        : $"{_job.Url.Split('/').LastOrDefault()}";
                 }
 
                 string finalFileName = $"{cleanName}{ext}";
@@ -204,15 +203,13 @@ namespace Siphon.Services.LegacyDownloaders.Video
                 _job.FinalFilePath = fullFilePath;
                 _job.Status = (total > 1) ? $"Downloading {count}/{total}: {cleanName}" : $"Downloading: {cleanName}";
 
-                if (count == 1)
-                {
-                    mainFileName = cleanName; // Store the first file's name for potential use in renaming the final output after conversion
-                }
-
                 try
                 {
                     await SharedScraperLogic.DownloadWithProgressAsync(downloadUrl, fullFilePath, _url, cleanName, 1, _job, token);
+                    succeeded++;
                     _logger.LogInformation($"Downloaded file {count}/{total}: {finalFileName}");
+                    AddURLToPendingFiles(cleanName, _url);
+
                     if (!ext.Equals(".mp4", StringComparison.OrdinalIgnoreCase))
                     {
                         _logger.LogInformation($"Converting {finalFileName} to MP4 format...");
@@ -221,14 +218,23 @@ namespace Siphon.Services.LegacyDownloaders.Video
                         _job.FinalFilePath = newPath;
                     }
                 }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    throw;
+                }
                 catch (Exception ex)
                 {
+                    lastError = ex.Message;
+                    _logger.LogError(ex, "Kemono: file {Count}/{Total} failed: {Url}", count, total, downloadUrl);
                     _job.Status = $"Failed file {count}: {ex.Message}";
                     await Task.Delay(2000, token);
                 }
-                AddURLToPendingFiles(cleanName, _url);
                 count++;
             }
+
+            // Nothing downloaded: fail the job so the Universal fallback can take over
+            if (succeeded == 0)
+                throw new Exception($"All video downloads failed. {lastError}");
         }
 
         private void AddURLToPendingFiles(string fileName, string url)

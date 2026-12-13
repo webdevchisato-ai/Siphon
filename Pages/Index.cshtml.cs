@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Siphon.Services;
+using Siphon.Services.Vpn;
 
 namespace Siphon.Pages
 {
@@ -8,14 +9,14 @@ namespace Siphon.Pages
     {
         private readonly ILogger<IndexModel> _logger;
         private readonly IWebHostEnvironment _env;
-        private readonly TorProxyManager _torManager;
+        private readonly VpnService _vpn;
         private readonly DownloadManager _downloadManager;
 
-        public IndexModel(ILogger<IndexModel> logger, IWebHostEnvironment env, TorProxyManager torManager, DownloadManager downloadManager)
+        public IndexModel(ILogger<IndexModel> logger, IWebHostEnvironment env, VpnService vpn, DownloadManager downloadManager)
         {
             _logger = logger;
             _env = env;
-            _torManager = torManager;
+            _vpn = vpn;
             _downloadManager = downloadManager;
         }
 
@@ -55,9 +56,9 @@ namespace Siphon.Pages
 
             return new JsonResult(new
             {
-                ip = _torManager.CurrentIp ?? "Initializing...",
-                country = _torManager.CurrentCountry ?? "Unknown",
-                isRotating = _torManager.IsRotating,
+                ip = _vpn.CurrentIp,
+                country = _vpn.CurrentCountry,
+                isRotating = _vpn.IsRotating,
                 queueCount = pendingCount,
                 storage = storageText,
                 storagePercent = usedPercent,
