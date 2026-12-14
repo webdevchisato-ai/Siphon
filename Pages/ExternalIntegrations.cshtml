@@ -948,11 +948,9 @@
                                 <option value="fantia" data-site="kemono.cr">Fantia</option>
                                 <option value="discord" data-site="kemono.cr">Discord</option>
                                 <option value="dlsite" data-site="kemono.cr">DLsite</option>
-                                <option value="onlyfans" data-site="coomer.st">OnlyFans</option>
-                                <option value="fansly" data-site="coomer.st">Fansly</option>
+                                <option value="onlyfans" data-site="coomer.st coomerfans.com">OnlyFans</option>
+                                <option value="fansly" data-site="coomer.st coomerfans.com">Fansly</option>
                                 <option value="candfans" data-site="coomer.st">CandFans</option>
-                                <option value="onlyfans" data-site="coomerfans.com">OnlyFans</option>
-                                <option value="fansly" data-site="coomerfans.com">Fansly</option>
                                 <option value="reddit" data-site="reddit.com">Reddit (Subreddit)</option>
                             </select>
                             <small class="text-muted" style="font-size: 0.7em;">Select a service to find a specific User ID.</small>
@@ -1890,7 +1888,33 @@
         menu.style.top = `${y}px`;
     }
 
+    // --- REMEMBER THE ARTIST FILTERS ACROSS "SHOW POSTS" ---
+    function saveArtistFilters() {
+        sessionStorage.setItem('artistFilters', JSON.stringify({
+            site: siteSelect.value,
+            service: serviceSelect.value,
+            search: document.getElementById('SearchUser').value
+        }));
+    }
+
+    function restoreArtistFilters() {
+        const saved = JSON.parse(sessionStorage.getItem('artistFilters') || 'null');
+        const sameSite = saved !== null && saved.site === siteSelect.value;
+        serviceSelect.value = sameSite ? saved.service : 'all'; // default: Global Search (Text)
+        document.getElementById('SearchUser').value = sameSite ? saved.search : '';
+        updateServiceOptions();
+    }
+
+    // Also covers switching View Mode back to Artists by hand
+    viewModeSelect.addEventListener('change', () => {
+        if (viewModeSelect.value === 'artists' && document.getElementById('ReturnToArtists').value === 'true') {
+            restoreArtistFilters();
+        }
+    });
+
     function showPostsForArtist(id, service) {
+        saveArtistFilters();
+
         // --- SAVE SCROLL POSITION ---
         sessionStorage.setItem('artistScrollPosition', window.scrollY);
 
@@ -1907,7 +1931,7 @@
 
     function backToArtists() {
         document.getElementById('viewModeSelect').value = 'artists';
-        document.getElementById('SearchUser').value = '';
+        restoreArtistFilters();
         document.getElementById('Offset').value = document.getElementById('ArtistOffset').value;
         document.getElementById('ReturnToArtists').value = 'false';
         document.getElementById('filterForm').submit();
