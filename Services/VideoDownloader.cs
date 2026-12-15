@@ -32,7 +32,7 @@ namespace Siphon.Services
         private string _javinfoApiKey = "";
         private string _rule34VideoSession = "";
         private string _pawchiveSession = "";
-
+        private string _pornhubCookies;
         private static readonly string[] LegacyHosts =
         {
             "eporner.com", "pornhub.com", "hanime.tv", "coomer.st", "kemono.cr", "hentaidude.xxx",
@@ -86,7 +86,7 @@ namespace Siphon.Services
 
                     case var _ when HostIs(host, "pornhub.com"):
                         completedViaLegacy = await TryLegacyAsync("PornHub", () =>
-                            new PornHubDownloader(_downloadPath, "https://downix.org/?utm_source=pornhubfans.com", url, job).Download(token));
+                            new PornHubDownloader(_downloadPath, url, _pornhubCookies, job, _logger).Download(token));
                         break;
 
                     case var _ when HostIs(host, "hanime.tv"):
@@ -1343,6 +1343,7 @@ const heading = document.querySelector('h1.text-subs');
                         if (trimmed.StartsWith("REDDIT_COOKIE=")) _redditCookie = trimmed.Substring(14).Trim();
                         if (trimmed.StartsWith("jvi_APIKEY=")) _javinfoApiKey = trimmed.Substring(11).Trim();
                         if (trimmed.StartsWith("Pawchive_SESSION=")) _pawchiveSession = trimmed.Substring(17).Trim();
+                        if (trimmed.StartsWith("PORNHUB_COOKIES=")) _pornhubCookies = trimmed.Substring(16).Trim();
                     }
                 }
             }

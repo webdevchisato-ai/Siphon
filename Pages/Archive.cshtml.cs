@@ -155,6 +155,7 @@ namespace Siphon.Pages
             int place = Convert.ToInt32(Math.Floor(Math.Log(bytesValue, 1024)));
             double num = Math.Round(bytesValue / Math.Pow(1024, place), 1);
 
+
             return (Math.Sign(bytes.Value) * num).ToString() + " " + suffixes[place];
         }
     }

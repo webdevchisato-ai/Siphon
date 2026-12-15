@@ -55,6 +55,7 @@ namespace Siphon.Pages
         [BindProperty] public string REDDITCOOKIE { get; set; }
         [BindProperty] public string _javinfoApiKey { get; set; }
         [BindProperty] public string _pawchiveSession { get; set; }
+        [BindProperty] public string _pornhubCookies { get; set; }
 
         public void OnGet()
         {
@@ -163,6 +164,7 @@ namespace Siphon.Pages
                         if (trimmed.StartsWith("REDDIT_COOKIE=")) REDDITCOOKIE = trimmed.Substring(14).Trim();
                         if (trimmed.StartsWith("jvi_APIKEY=")) _javinfoApiKey = trimmed.Substring(11).Trim();
                         if (trimmed.StartsWith("Pawchive_SESSION=")) _pawchiveSession = trimmed.Substring(17).Trim();
+                        if (trimmed.StartsWith("PORNHUB_COOKIES=")) _pornhubCookies = trimmed.Substring(16).Trim();
                         if (trimmed.StartsWith("THREADS="))
                         {
                             if (int.TryParse(trimmed.Substring(8).Trim(), out int t)) Threads = t;
@@ -192,6 +194,7 @@ namespace Siphon.Pages
                     $"REDDIT_COOKIE={REDDITCOOKIE}",
                     $"jvi_APIKEY={_javinfoApiKey}",
                     $"Pawchive_SESSION={_pawchiveSession}",
+                    $"PORNHUB_COOKIES={_pornhubCookies}",
                     "PATH=/app/wwwroot/Pending"
                 };
 
