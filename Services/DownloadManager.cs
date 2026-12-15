@@ -206,6 +206,8 @@ namespace Siphon.Services
                             _logger.LogWarning($"   Error: {ex2.Message}");
                         }
                     }
+                    if (string.IsNullOrEmpty(job.Filename))
+                        throw new Exception("The download finished but no file was saved.");
                     _archiverService.AddDownload(job.Url, job.Filename, DateTime.UtcNow, fileSize);
                     AddURLToPendingFiles(job.Filename, job.Url);
                 }

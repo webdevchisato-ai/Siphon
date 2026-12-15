@@ -36,7 +36,7 @@ namespace Siphon.Services
         private static readonly string[] LegacyHosts =
         {
             "eporner.com", "pornhub.com", "hanime.tv", "coomer.st", "kemono.cr", "hentaidude.xxx",
-            "rule34video.com", "rule34.xxx", "reddit.com", "coomerfans.com", "missav.ws", "bunkr.cr", "balbums.st", "pawchive.pw"
+            "rule34video.com", "rule34.xxx", "reddit.com", "coomerfans.com", "missav.ws", "bunkr.cr", "balbums.st", "pawchive.pw", "onlyfaphouse.com", "coomer1.com", "leakedzone.com"
         };
 
         public VideoDownloader(IWebHostEnvironment env, ILogger<VideoDownloader> logger)
@@ -147,6 +147,21 @@ namespace Siphon.Services
                     case var _ when HostIs(host, "pawchive.pw"):
                         completedViaLegacy = await TryLegacyAsync("Pawchive", () =>
                             new PawchiveDownloader(_downloadPath, url, job, _pawchiveSession, _logger, _env).Download(token));
+                        break;
+
+                    case var _ when HostIs(host, "onlyfaphouse.com"):
+                        completedViaLegacy = await TryLegacyAsync("OnlyFapHouse", () =>
+                            new OnlyfapHouseDownloader(_downloadPath, url, job, _logger, _env).Download(token));
+                        break;
+
+                    case var _ when HostIs(host, "coomer1.com"):
+                        completedViaLegacy = await TryLegacyAsync("Coomer1", () =>
+                            new Coomer1Downloader(_downloadPath, url, job, _logger, _env).Download(token));
+                        break;
+
+                    case var _ when HostIs(host, "leakedzone.com"):
+                        completedViaLegacy = await TryLegacyAsync("Leakedzone", () =>
+                            new LeakedzoneDownloader(_downloadPath, url, job, _logger).Download(token));
                         break;
 
                     default:
@@ -368,7 +383,8 @@ namespace Siphon.Services
                     var startInfo = new ProcessStartInfo
                     {
                         FileName = "yt-dlp",
-                        Arguments = $"--proxy socks5://127.0.0.1:9050 -N 4 -f \"bv*+ba/b\" --merge-output-format mp4 -o \"{_downloadPath}/%(title)s.%(ext)s\" \"{job.Url}\"",
+                        // --print after_move:filepath makes yt-dlp tell us exactly which file it saved
+                        Arguments = $"--proxy socks5://127.0.0.1:9050 -N 4 -f \"bv*+ba/b\" --merge-output-format mp4 --print after_move:filepath --no-simulate --progress --newline -o \"{_downloadPath}/%(title)s.%(ext)s\" \"{job.Url}\"",
                         RedirectStandardOutput = true,
                         RedirectStandardError = true,
                         UseShellExecute = false,
@@ -376,23 +392,26 @@ namespace Siphon.Services
                     };
 
                     using var process = new Process { StartInfo = startInfo };
+                    string savedPath = null;
 
                     process.OutputDataReceived += (sender, e) =>
                     {
-                        if (!string.IsNullOrEmpty(e.Data))
-                        {
-                            var matchPct = Regex.Match(e.Data, @"\[download\]\s+(\d+\.?\d*)%");
-                            if (matchPct.Success && double.TryParse(matchPct.Groups[1].Value, out double p))
-                            {
-                                job.Progress = p;
-                                job.Status = $"Downloading";
-                            }
+                        if (string.IsNullOrEmpty(e.Data)) return;
 
-                            var matchSpd = Regex.Match(e.Data, @"at\s+(\d+\.?\d*\w+/s)");
-                            if (matchSpd.Success)
-                            {
-                                job.DownloadSpeed = matchSpd.Groups[1].Value;
-                            }
+                        var line = e.Data.Trim();
+                        if (!line.StartsWith("[") && File.Exists(line)) savedPath = line;
+
+                        var matchPct = Regex.Match(e.Data, @"\[download\]\s+(\d+\.?\d*)%");
+                        if (matchPct.Success && double.TryParse(matchPct.Groups[1].Value, out double p))
+                        {
+                            job.Progress = p;
+                            job.Status = $"Downloading";
+                        }
+
+                        var matchSpd = Regex.Match(e.Data, @"at\s+(\d+\.?\d*\w+/s)");
+                        if (matchSpd.Success)
+                        {
+                            job.DownloadSpeed = matchSpd.Groups[1].Value;
                         }
                     };
 
@@ -403,10 +422,15 @@ namespace Siphon.Services
 
                     if (process.ExitCode == 0)
                     {
-                        if (!string.IsNullOrEmpty(job.Filename))
+                        if (savedPath == null || !File.Exists(savedPath))
                         {
-                            job.FinalFilePath = Path.Combine(_downloadPath, $"{job.Filename}.mp4");
+                            _logger.LogWarning("yt-dlp finished without saving a file, treating it as failed.");
+                            return false;
                         }
+
+                        job.FinalFilePath = savedPath;
+                        if (string.IsNullOrEmpty(job.Filename))
+                            job.Filename = Path.GetFileNameWithoutExtension(savedPath);
                         return true;
                     }
                 }
