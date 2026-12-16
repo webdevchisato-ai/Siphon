@@ -23,9 +23,16 @@ namespace Siphon.Pages
         private readonly ILogger<KemonoAPI> _kemonoLogger;
         private readonly ILogger<CoomerAPI> _coomerLogger;
         private readonly ILogger<CoomerFansAPI> _coomerFansLogger;
+        private readonly ILogger<OnlyFapHouseAPI> _onlyFapHouseLogger;
+        private readonly ILogger<Coomer1API> _coomer1Logger;
         private readonly ILogger<Rule34API> _rule34Logger;
         private readonly ILogger<RedditAPI> _redditLogger;
         private readonly ILogger<PawchiveAPI> _pawchiveLogger;
+        private readonly ILogger<LeakedZoneAPI> _leakedZoneLogger;
+        private readonly ILogger<BunkrAPI> _bunkrLogger;
+        private readonly ILogger<NotFansAPI> _notFansLogger;
+        private readonly ILogger<BornToBeFuckAPI> _bornToBeFuckLogger;
+        private readonly ILogger<CumstAPI> _cumstLogger;
         private readonly DownloadManager _downloadManager;
         private readonly IWebHostEnvironment _env;
         private readonly ICompositeViewEngine _viewEngine;
@@ -66,9 +73,16 @@ namespace Siphon.Pages
          ILogger<KemonoAPI> kemonoLogger,
          ILogger<CoomerAPI> coomerLogger,
          ILogger<CoomerFansAPI> coomerFansLogger,
+         ILogger<OnlyFapHouseAPI> onlyFapHouseLogger,
+         ILogger<Coomer1API> coomer1Logger,
          ILogger<Rule34API> rule34Logger,
          ILogger<RedditAPI> redditLogger,
          ILogger<PawchiveAPI> pawchiveLogger,
+         ILogger<LeakedZoneAPI> leakedZoneLogger,
+         ILogger<BunkrAPI> bunkrLogger,
+         ILogger<NotFansAPI> notFansLogger,
+         ILogger<BornToBeFuckAPI> bornToBeFuckLogger,
+         ILogger<CumstAPI> cumstLogger,
          DownloadManager downloadManager,
          IWebHostEnvironment environment,
          ICompositeViewEngine viewEngine,
@@ -79,9 +93,16 @@ namespace Siphon.Pages
             _kemonoLogger = kemonoLogger;
             _coomerLogger = coomerLogger;
             _coomerFansLogger = coomerFansLogger;
+            _onlyFapHouseLogger = onlyFapHouseLogger;
+            _coomer1Logger = coomer1Logger;
             _rule34Logger = rule34Logger;
             _redditLogger = redditLogger;
             _pawchiveLogger = pawchiveLogger;
+            _leakedZoneLogger = leakedZoneLogger;
+            _bunkrLogger = bunkrLogger;
+            _notFansLogger = notFansLogger;
+            _bornToBeFuckLogger = bornToBeFuckLogger;
+            _cumstLogger = cumstLogger;
             _downloadManager = downloadManager;
             _env = environment;
             _viewEngine = viewEngine;
@@ -554,7 +575,9 @@ namespace Siphon.Pages
                 {
                     var view = source.AsEnumerable();
 
-                    if (ServiceType != "all")
+                    // LeakedZone's Service values pick a tab (videos / shorts) rather than a network,
+                    // so they don't narrow the artist list.
+                    if (ServiceType != "all" && !IsLeakedZoneSite(Site))
                     {
                         view = view.Where(c => string.Equals(c.Service, ServiceType, StringComparison.OrdinalIgnoreCase));
                     }
@@ -695,10 +718,16 @@ namespace Siphon.Pages
             }
 
             // --- POSTS LOOKUP MODE ---
-            if (Site.Contains("coomerfans", StringComparison.OrdinalIgnoreCase) &&
+            if (IsCoomerFansFamily(Site) &&
                 string.IsNullOrWhiteSpace(SearchUser))
             {
-                await SendEvent("warning", "Select a creator or enter a CoomerFans profile URL or creator ID/name.");
+                await SendEvent("warning", $"Select a creator or enter a {CoomerFansFamilyLabel(Site)} profile URL or creator ID/name.");
+                return new EmptyResult();
+            }
+
+            if (IsBunkrSite(Site) && string.IsNullOrWhiteSpace(SearchUser))
+            {
+                await SendEvent("warning", "Select an album or enter a Bunkr album URL or ID (e.g. https://bunkr.cr/a/4SqhQUiz).");
                 return new EmptyResult();
             }
 
@@ -711,6 +740,14 @@ namespace Siphon.Pages
                 string scope = string.IsNullOrWhiteSpace(SearchUser) ? "Global" : $"User_{SearchUser}";
                 if (ServiceType != "all") scope += $"_{ServiceType}";
 
+                // cum.st filters videos / video length on the server, so those filters change
+                // what a page holds and have to be part of its cache key.
+                if (IsCumstSite(Site))
+                {
+                    if (OnlyVideos) scope += "_videos";
+                    if (EnableVideoLengthFilter) scope += $"_len{MinVideoLength}-{MaxVideoLength}";
+                }
+
                 // SearchUser can now be a URL or contain slashes – keep the filename legal.
                 foreach (char bad in Path.GetInvalidFileNameChars()) scope = scope.Replace(bad, '_');
                 scope = scope.Replace('/', '_').Replace(':', '_');
@@ -720,7 +757,10 @@ namespace Siphon.Pages
 
                 List<ExternalPost> rawPosts = null;
 
-                if (System.IO.File.Exists(cachePath) && System.IO.File.GetLastWriteTime(cachePath) > DateTime.Now.AddDays(-1))
+                // Bunkr's signed video links expire after about 2 hours, so its pages are re-read sooner
+                TimeSpan postCacheLifetime = IsBunkrSite(Site) ? TimeSpan.FromMinutes(90) : TimeSpan.FromDays(1);
+
+                if (System.IO.File.Exists(cachePath) && System.IO.File.GetLastWriteTime(cachePath) > DateTime.Now - postCacheLifetime)
                 {
                     try
                     {
@@ -749,10 +789,10 @@ namespace Siphon.Pages
                     await SendEvent("status", $"Contacting API (Offset {Offset})...");
 
                     bool coomerFansVideoSearch =
-                        Site.Contains("coomerfans", StringComparison.OrdinalIgnoreCase) &&
+                        IsCoomerFansFamily(Site) &&
                         (OnlyVideos || EnableVideoLengthFilter);
                     if (coomerFansVideoSearch)
-                        await SendEvent("status", "Discovering videos in this CoomerFans page (up to 20 posts)...");
+                        await SendEvent("status", $"Discovering videos in this {CoomerFansFamilyLabel(Site)} page (up to 20 posts)...");
 
                     var totalTimeout = TimeSpan.FromMinutes(3);
                     var stopwatch = Stopwatch.StartNew();
@@ -776,7 +816,9 @@ namespace Siphon.Pages
                         if (rawPosts.Count() > 0)
                         {
                             if (rawPosts[0].Id != null &&
-                                rawPosts[0].Id.StartsWith("CoomerFans API Error", StringComparison.OrdinalIgnoreCase))
+                                (rawPosts[0].Id.StartsWith("CoomerFans API Error", StringComparison.OrdinalIgnoreCase) ||
+                                 rawPosts[0].Id.StartsWith("OnlyFapHouse API Error", StringComparison.OrdinalIgnoreCase) ||
+                                 rawPosts[0].Id.StartsWith("Coomer1 API Error", StringComparison.OrdinalIgnoreCase)))
                             {
                                 IsSearchTimeout = true;
                                 timeOutType = TimeOutType.ApiIssue;
@@ -784,11 +826,20 @@ namespace Siphon.Pages
                                 return new EmptyResult();
                             }
 
-                            if (rawPosts[0].Id != null && rawPosts[0].Id.StartsWith("Pawchive Error"))
+                            if (rawPosts[0].Id != null &&
+                                (rawPosts[0].Id.StartsWith("Pawchive Error") || rawPosts[0].Id.StartsWith("LeakedZone Error") || rawPosts[0].Id.StartsWith("Bunkr Error") || rawPosts[0].Id.StartsWith("NotFans Error") || rawPosts[0].Id.StartsWith("BornToBeFuck Error") || rawPosts[0].Id.StartsWith("Cum.st Error")))
                             {
                                 IsSearchTimeout = true;
                                 timeOutType = TimeOutType.ApiIssue;
                                 await SendEvent("error", rawPosts[0].Id);
+                                return new EmptyResult();
+                            }
+
+                            if (rawPosts[0].Id == "No Results")
+                            {
+                                IsSearchTimeout = true;
+                                timeOutType = TimeOutType.NotFound;
+                                await SendEvent("warning", "No posts matched this search and these filters.");
                                 return new EmptyResult();
                             }
 
@@ -797,9 +848,15 @@ namespace Siphon.Pages
                                 IsSearchTimeout = true;
                                 timeOutType = TimeOutType.NotFound;
 
-                                string hint = Site.Contains("coomerfans", StringComparison.OrdinalIgnoreCase)
-                                    ? "Creator not found. Check the selected creator or enter their CoomerFans profile URL or ID/username."
-                                    : "User not found. Please check the ID and Service.";
+                                string hint = IsCoomerFansFamily(Site)
+                                    ? $"Creator not found. Check the selected creator or enter their {CoomerFansFamilyLabel(Site)} profile URL or ID/username."
+                                    : IsLeakedZoneSite(Site)
+                                        ? "Creator not found on LeakedZone. Enter their exact username (as in leakedzone.com/username) or a link to their page."
+                                    : IsBunkrSite(Site)
+                                        ? "Album not found. Check the album ID or paste the bunkr.cr/a/ link."
+                                    : Site.Contains("borntobefuck", StringComparison.OrdinalIgnoreCase)
+                                        ? "Channel not found. Enter the channel's name as in its address (borntobefuck.com/@name) or paste the channel URL."
+                                        : "User not found. Please check the ID and Service.";
 
                                 await SendEvent("warning", hint);
                                 return new EmptyResult();
@@ -881,7 +938,7 @@ namespace Siphon.Pages
                 else
                 {
                     bool coomerFansVideoSearch =
-                        Site.Contains("coomerfans", StringComparison.OrdinalIgnoreCase) &&
+                        IsCoomerFansFamily(Site) &&
                         (OnlyVideos || EnableVideoLengthFilter);
                     int discoveredVideos = rawPosts.Count(p => p.HasVideo);
 
@@ -889,7 +946,7 @@ namespace Siphon.Pages
                         ? $"Discovered {discoveredVideos} video post{(discoveredVideos == 1 ? "" : "s")} in cached results. Processing..."
                         : $"Found {rawPosts.Count} Cached Posts. Processing...");
 
-                    var postsNeedingDuration = rawPosts.Where(p => p.HasVideo && p.VideoDuration == 0 && !PawchiveAPI.IsPawchiveUrl(p.FirstVideoUrl)).ToList();
+                    var postsNeedingDuration = rawPosts.Where(p => p.HasVideo && p.VideoDuration == 0 && !PawchiveAPI.IsPawchiveUrl(p.FirstVideoUrl) && !LeakedZoneAPI.IsLeakedZoneUrl(p.FirstVideoUrl)).ToList();
                     if (postsNeedingDuration.Any())
                     {
                         await SendEvent("status", $"Enriching {postsNeedingDuration.Count} cached video items...");
@@ -946,6 +1003,7 @@ namespace Siphon.Pages
                         filtered = filtered.Where(p =>
                          !p.HasVideo ||
                          PawchiveAPI.IsPawchiveUrl(p.FirstVideoUrl) || // length is never read for Pawchive
+                         (LeakedZoneAPI.IsLeakedZoneUrl(p.FirstVideoUrl) && p.VideoDuration == 0) || // card showed no length
                          (p.VideoDuration >= MinVideoLength && p.VideoDuration <= MaxVideoLength)
                         );
                     }
@@ -972,8 +1030,9 @@ namespace Siphon.Pages
             // --- VIDEO PREVIEW GENERATION TRIGGER ---
             if (GeneratePreviews == true && !clientDisconnectedToken.IsCancellationRequested)
             {
-                // Pawchive limits its file servers to 1 request a second, so no FFmpeg previews there
-                var videoPostsToPreview = Posts?.Where(p => p.HasVideo && !PawchiveAPI.IsPawchiveUrl(p.FirstVideoUrl)).ToList() ?? new List<ExternalPost>();
+                // Pawchive limits its file servers to 1 request a second, so no FFmpeg previews there.
+                // LeakedZone streams are signed HLS playlists that only a real browser can open, so none there either.
+                var videoPostsToPreview = Posts?.Where(p => p.HasVideo && !PawchiveAPI.IsPawchiveUrl(p.FirstVideoUrl) && !LeakedZoneAPI.IsLeakedZoneUrl(p.FirstVideoUrl)).ToList() ?? new List<ExternalPost>();
                 if (videoPostsToPreview.Any())
                 {
                     string previewDir = Path.Combine(cacheFolder, "Previews");
@@ -994,7 +1053,38 @@ namespace Siphon.Pages
 
         // --- Incremental artist crawl helpers ---
 
-        private static bool SupportsIncrementalCrawl(string site) => site != null && site.Contains("coomerfans");
+        /// <summary>
+        /// Sites that run the coomerfans engine (scraped HTML, no JSON API):
+        /// coomerfans.com, onlyfaphouse.com and coomer1.com. Each has its own API class.
+        /// Note coomer1.com contains "coomer", so check this before the coomer.st branch.
+        /// </summary>
+        private static bool IsCoomerFansFamily(string site) =>
+            site != null &&
+            (site.Contains("coomerfans", StringComparison.OrdinalIgnoreCase) ||
+             site.Contains("onlyfaphouse", StringComparison.OrdinalIgnoreCase) ||
+             site.Contains("coomer1", StringComparison.OrdinalIgnoreCase));
+
+        private static string CoomerFansFamilyLabel(string site) =>
+            site != null && site.Contains("onlyfaphouse", StringComparison.OrdinalIgnoreCase) ? "OnlyFapHouse"
+            : site != null && site.Contains("coomer1", StringComparison.OrdinalIgnoreCase) ? "Coomer1"
+            : "CoomerFans";
+
+        /// <summary>Referer domain for media on these sites (they need no cookie), or null.</summary>
+        private static string CoomerFansFamilyDomain(string url) =>
+            OnlyFapHouseAPI.IsOnlyFapHouseUrl(url) ? "onlyfaphouse.com"
+            : Coomer1API.IsCoomer1Url(url) ? "coomer1.com"
+            : null;
+
+        private static bool SupportsIncrementalCrawl(string site) => IsCoomerFansFamily(site) || IsLeakedZoneSite(site) || IsBunkrSite(site) ||
+            (site != null && site.Contains("borntobefuck")) || IsCumstSite(site);
+
+        private static bool IsLeakedZoneSite(string site) => site != null && site.Contains("leakedzone", StringComparison.OrdinalIgnoreCase);
+
+        // Bunkr albums are listed on balbums.st, so either name selects the Bunkr lookup
+        private static bool IsBunkrSite(string site) =>
+            site != null && (site.Contains("bunkr", StringComparison.OrdinalIgnoreCase) || site.Contains("balbums", StringComparison.OrdinalIgnoreCase));
+
+        private static bool IsCumstSite(string site) => string.Equals(site, CumstAPI.Domain, StringComparison.OrdinalIgnoreCase);
 
         private CreatorCrawlState LoadCrawlState(string path)
         {
@@ -1099,13 +1189,15 @@ namespace Siphon.Pages
                     {
                         EnforceCacheLimit(previewDir, 50);
 
-                        string domain = videoUrl.Contains("kemono") ? "kemono.cr" : videoUrl.Contains("coomerfans") ? "coomerfans.com" : videoUrl.Contains("coomer") ? "coomer.st" : videoUrl.Contains("rule34") ? "rule34.xxx" : "reddit.com";
-                        string cookie = videoUrl.Contains("kemono") ? _kemonoSession : videoUrl.Contains("coomer") ? _coomerSession : videoUrl.Contains("reddit.com") ? _redditCookie : "";
+                        string coomerFansFamilyDomain = CoomerFansFamilyDomain(videoUrl);
+                        string domain = coomerFansFamilyDomain ?? (CumstAPI.IsCumstUrl(videoUrl) ? CumstAPI.Domain : BunkrAPI.IsBunkrUrl(videoUrl) ? "bunkr.cr" : videoUrl.Contains("kemono") ? "kemono.cr" : videoUrl.Contains("coomerfans") ? "coomerfans.com" : videoUrl.Contains("coomer") ? "coomer.st" : videoUrl.Contains("rule34") ? "rule34.xxx" : NotFansAPI.IsNotFansUrl(videoUrl) ? NotFansAPI.Domain : "reddit.com");
+                        string cookie = coomerFansFamilyDomain != null ? "" : (videoUrl.Contains("kemono") ? _kemonoSession : videoUrl.Contains("coomer") ? _coomerSession : videoUrl.Contains("reddit.com") ? _redditCookie : "");
 
                         string headers = $"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36\r\n";
                         if (videoUrl.Contains("rule34")) headers += "Referer: https://rule34.xxx/\r\n";
                         else if (videoUrl.Contains("reddit.com") || videoUrl.Contains("v.redd.it") || videoUrl.Contains("redgifs.com")) headers += $"Referer: https://www.reddit.com/\r\nCookie: reddit_session={_redditCookie}\r\n";
                         else headers += $"Referer: https://{domain}/\r\nCookie: session={cookie}\r\n";
+                        if (BornToBeFuckAPI.IsBornToBeFuckUrl(videoUrl)) headers = BornToBeFuckAPI.MediaHeaders;
 
                         double duration = post.VideoDuration;
                         if (duration <= 0) duration = await GetVideoDuration(videoUrl, headers);
@@ -1268,7 +1360,7 @@ namespace Siphon.Pages
 
         private async Task EnrichWithVideoDurations(List<ExternalPost> posts, Func<string, Task> progressCallback = null)
         {
-            var videoPosts = posts.Where(p => p.HasVideo && p.VideoDuration == 0 && !PawchiveAPI.IsPawchiveUrl(p.FirstVideoUrl) && (!string.IsNullOrEmpty(p.FirstVideoUrl) || !string.IsNullOrEmpty(p.ThumbnailUrl))).ToList();
+            var videoPosts = posts.Where(p => p.HasVideo && p.VideoDuration == 0 && !PawchiveAPI.IsPawchiveUrl(p.FirstVideoUrl) && !LeakedZoneAPI.IsLeakedZoneUrl(p.FirstVideoUrl) && (!string.IsNullOrEmpty(p.FirstVideoUrl) || !string.IsNullOrEmpty(p.ThumbnailUrl))).ToList();
 
             if (!videoPosts.Any()) return;
 
@@ -1299,11 +1391,13 @@ namespace Siphon.Pages
                     }
                     else
                     {
-                        string domain = videoUrl.Contains("kemono") ? "kemono.cr" : videoUrl.Contains("coomerfans") ? "coomerfans.com" : videoUrl.Contains("coomer") ? "coomer.st" : "rule34.xxx";
-                        string cookie = videoUrl.Contains("kemono") ? _kemonoSession : videoUrl.Contains("coomer") ? _coomerSession : "";
+                        string coomerFansFamilyDomain = CoomerFansFamilyDomain(videoUrl);
+                        string domain = coomerFansFamilyDomain ?? (CumstAPI.IsCumstUrl(videoUrl) ? CumstAPI.Domain : BunkrAPI.IsBunkrUrl(videoUrl) ? "bunkr.cr" : videoUrl.Contains("kemono") ? "kemono.cr" : videoUrl.Contains("coomerfans") ? "coomerfans.com" : videoUrl.Contains("coomer") ? "coomer.st" : NotFansAPI.IsNotFansUrl(videoUrl) ? NotFansAPI.Domain : "rule34.xxx");
+                        string cookie = coomerFansFamilyDomain != null ? "" : (videoUrl.Contains("kemono") ? _kemonoSession : videoUrl.Contains("coomer") ? _coomerSession : "");
                         string headers = videoUrl.Contains("rule34")
                          ? "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36\r\nReferer: https://rule34.xxx/\r\n"
                          : $"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36\r\nReferer: https://{domain}/\r\nCookie: session={cookie}";
+                        if (BornToBeFuckAPI.IsBornToBeFuckUrl(videoUrl)) headers = BornToBeFuckAPI.MediaHeaders;
 
                         double duration = await GetVideoDuration(videoUrl, headers);
                         post.VideoDuration = duration;
@@ -1334,12 +1428,57 @@ namespace Siphon.Pages
                 TotalPagesHint = -1;
                 TotalPagesExact = false;
 
-                if (site.Contains("pawchive"))
+                if (IsLeakedZoneSite(site))
+                {
+                    var leakedZoneApi = new LeakedZoneAPI(_leakedZoneLogger);
+                    var results = await leakedZoneApi.FetchPostsAsync(ServiceType, user, offset);
+                    TotalPagesHint = leakedZoneApi.LastKnownPageCount;
+                    TotalPagesExact = leakedZoneApi.LastPageCountIsExact;
+                    return ConvertToExternalPosts(results);
+                }
+                else if (IsBunkrSite(site))
+                {
+                    var bunkrApi = new BunkrAPI(_bunkrLogger);
+                    var results = await bunkrApi.FetchPostsAsync(user, offset);
+                    TotalPagesHint = bunkrApi.LastKnownPageCount;
+                    TotalPagesExact = bunkrApi.LastPageCountIsExact;
+                    return ConvertToExternalPosts(results);
+                }
+                else if (site.Contains("notfans"))
+                {
+                    // NotFans is a plain video search: "user" is the search text, ServiceType is the sort order
+                    var notFansApi = new NotFansAPI(_notFansLogger);
+                    var results = await notFansApi.FetchPostsAsync(user, ServiceType, offset);
+                    TotalPagesHint = notFansApi.LastKnownPageCount;
+                    TotalPagesExact = notFansApi.LastPageCountIsExact;
+                    return ConvertToExternalPosts(results);
+                }
+                else if (IsCumstSite(site))
+                {
+                    var cumstApi = new CumstAPI(_cumstLogger);
+                    var results = await cumstApi.FetchPostsAsync(
+                        ServiceType, user, offset,
+                        onlyVideos: OnlyVideos,
+                        minDurationSec: EnableVideoLengthFilter ? MinVideoLength : null,
+                        maxDurationSec: EnableVideoLengthFilter && MaxVideoLength < 10000 ? MaxVideoLength : null); // 10000 = slider max, i.e. no limit
+                    TotalPagesHint = cumstApi.LastKnownPageCount;
+                    TotalPagesExact = cumstApi.LastPageCountIsExact;
+                    return ConvertToExternalPosts(results);
+                }
+                else if (site.Contains("pawchive"))
                 {
                     var pawchiveApi = new PawchiveAPI(_pawchiveLogger, _pawchiveSession);
                     var results = await pawchiveApi.FetchPostsAsync(ServiceType, user, offset);
                     TotalPagesHint = pawchiveApi.LastKnownPageCount;
                     TotalPagesExact = pawchiveApi.LastPageCountIsExact;
+                    return ConvertToExternalPosts(results);
+                }
+                else if (site.Contains("borntobefuck"))
+                {
+                    var bornToBeFuckApi = new BornToBeFuckAPI(_bornToBeFuckLogger);
+                    var results = await bornToBeFuckApi.FetchPostsAsync(ServiceType, user, offset);
+                    TotalPagesHint = bornToBeFuckApi.LastKnownPageCount;
+                    TotalPagesExact = bornToBeFuckApi.LastPageCountIsExact;
                     return ConvertToExternalPosts(results);
                 }
                 else if (site.Contains("kemono"))
@@ -1359,6 +1498,29 @@ namespace Siphon.Pages
                     // The creator page tells us how many pages exist – feed that to the UI.
                     TotalPagesHint = coomerFansApi.LastKnownPageCount;
                     TotalPagesExact = false;
+
+                    return ConvertToExternalPosts(results);
+                }
+                else if (site.Contains("onlyfaphouse"))
+                {
+                    var onlyFapHouseApi = new OnlyFapHouseAPI(_onlyFapHouseLogger);
+                    var results = await onlyFapHouseApi.FetchPostsAsync(
+                        ServiceType, user, offset, OnlyVideos || EnableVideoLengthFilter);
+
+                    TotalPagesHint = onlyFapHouseApi.LastKnownPageCount;
+                    TotalPagesExact = onlyFapHouseApi.LastPageCountIsExact;
+
+                    return ConvertToExternalPosts(results);
+                }
+                else if (site.Contains("coomer1"))
+                {
+                    // Must stay ahead of the generic "coomer" (coomer.st) branch below.
+                    var coomer1Api = new Coomer1API(_coomer1Logger);
+                    var results = await coomer1Api.FetchPostsAsync(
+                        ServiceType, user, offset, OnlyVideos || EnableVideoLengthFilter);
+
+                    TotalPagesHint = coomer1Api.LastKnownPageCount;
+                    TotalPagesExact = coomer1Api.LastPageCountIsExact;
 
                     return ConvertToExternalPosts(results);
                 }
@@ -1408,11 +1570,36 @@ namespace Siphon.Pages
         {
             try
             {
-                if (site.Contains("pawchive"))
+                if (IsLeakedZoneSite(site))
+                {
+                    // 10 pages (300 most-viewed creators) now; the rest is crawled as you page further.
+                    var leakedZoneApi = new LeakedZoneAPI(_leakedZoneLogger);
+                    var crawl = await leakedZoneApi.CrawlCreatorsAsync(null, ExtendBatchPages);
+                    return (ConvertToExternalCreators(crawl.Creators, LeakedZoneAPI.Domain), crawl.NextUrl, crawl.PagesCrawled);
+                }
+                else if (IsBunkrSite(site))
+                {
+                    var bunkrApi = new BunkrAPI(_bunkrLogger);
+                    var crawl = await bunkrApi.CrawlCreatorsAsync();
+                    return (ConvertToExternalCreators(crawl.Creators), crawl.NextUrl, crawl.PagesCrawled);
+                }
+                else if (IsCumstSite(site))
+                {
+                    var cumstApi = new CumstAPI(_cumstLogger);
+                    var crawl = await cumstApi.CrawlCreatorsAsync();
+                    return (ConvertToExternalCreators(crawl.Creators, CumstAPI.Domain), crawl.NextUrl, crawl.PagesCrawled);
+                }
+                else if (site.Contains("pawchive"))
                 {
                     var pawchiveApi = new PawchiveAPI(_pawchiveLogger, _pawchiveSession);
                     var results = await pawchiveApi.FetchCreatorsAsync();
                     return (ConvertToExternalCreators(results, "pawchive.pw"), null, 0);
+                }
+                else if (site.Contains("borntobefuck"))
+                {
+                    var bornToBeFuckApi = new BornToBeFuckAPI(_bornToBeFuckLogger);
+                    var crawl = await bornToBeFuckApi.CrawlCreatorsAsync();
+                    return (ConvertToExternalCreators(crawl.Creators), crawl.NextUrl, crawl.PagesCrawled);
                 }
                 else if (site.Contains("kemono"))
                 {
@@ -1426,13 +1613,25 @@ namespace Siphon.Pages
                     var crawl = await coomerFansApi.CrawlCreatorsAsync();
                     return (ConvertToExternalCreators(crawl.Creators, "coomerfans.com"), crawl.NextUrl, crawl.PagesCrawled);
                 }
+                else if (site.Contains("onlyfaphouse"))
+                {
+                    var onlyFapHouseApi = new OnlyFapHouseAPI(_onlyFapHouseLogger);
+                    var crawl = await onlyFapHouseApi.CrawlCreatorsAsync();
+                    return (ConvertToExternalCreators(crawl.Creators), crawl.NextUrl, crawl.PagesCrawled);
+                }
+                else if (site.Contains("coomer1"))
+                {
+                    var coomer1Api = new Coomer1API(_coomer1Logger);
+                    var crawl = await coomer1Api.CrawlCreatorsAsync();
+                    return (ConvertToExternalCreators(crawl.Creators), crawl.NextUrl, crawl.PagesCrawled);
+                }
                 else if (site.Contains("coomer"))
                 {
                     var coomerApi = new CoomerAPI(_coomerLogger, _coomerSession);
                     var results = await coomerApi.FetchCreatorsAsync();
                     return (ConvertToExternalCreators(results, "coomer.st"), null, 0);
                 }
-                else if (site.Contains("rule34") || site.Contains("reddit.com"))
+                else if (site.Contains("rule34") || site.Contains("reddit.com") || site.Contains("notfans"))
                 {
                     return (new List<ExternalCreator>(), null, 0);
                 }
@@ -1450,7 +1649,7 @@ namespace Siphon.Pages
         }
 
         /// <summary>
-        /// Continues a previous crawl from its bookmark. Only coomerfans supports this.
+        /// Continues a previous crawl from its bookmark. Only coomerfans, leakedzone, Bunkr (balbums), borntobefuck and cum.st support this.
         /// </summary>
         private async Task<(List<ExternalCreator> creators, string nextUrl, int pagesCrawled)> CrawlMoreCreatorsFromApi(
             string site, string resumeUrl, int maxPages, Func<string, Task> reportStatus)
@@ -1462,6 +1661,46 @@ namespace Siphon.Pages
                     var coomerFansApi = new CoomerFansAPI(_coomerFansLogger);
                     var crawl = await coomerFansApi.CrawlCreatorsAsync(resumeUrl, maxPages);
                     return (ConvertToExternalCreators(crawl.Creators, "coomerfans.com"), crawl.NextUrl, crawl.PagesCrawled);
+                }
+                else if (IsLeakedZoneSite(site))
+                {
+                    var leakedZoneApi = new LeakedZoneAPI(_leakedZoneLogger);
+                    var crawl = await leakedZoneApi.CrawlCreatorsAsync(resumeUrl, maxPages);
+                    return (ConvertToExternalCreators(crawl.Creators, LeakedZoneAPI.Domain), crawl.NextUrl, crawl.PagesCrawled);
+                }
+
+                if (IsBunkrSite(site))
+                {
+                    var bunkrApi = new BunkrAPI(_bunkrLogger);
+                    var crawl = await bunkrApi.CrawlCreatorsAsync(resumeUrl, maxPages);
+                    return (ConvertToExternalCreators(crawl.Creators), crawl.NextUrl, crawl.PagesCrawled);
+                }
+
+                if (site.Contains("onlyfaphouse"))
+                {
+                    var onlyFapHouseApi = new OnlyFapHouseAPI(_onlyFapHouseLogger);
+                    var crawl = await onlyFapHouseApi.CrawlCreatorsAsync(resumeUrl, maxPages);
+                    return (ConvertToExternalCreators(crawl.Creators), crawl.NextUrl, crawl.PagesCrawled);
+                }
+                if (site.Contains("coomer1"))
+                {
+                    var coomer1Api = new Coomer1API(_coomer1Logger);
+                    var crawl = await coomer1Api.CrawlCreatorsAsync(resumeUrl, maxPages);
+                    return (ConvertToExternalCreators(crawl.Creators), crawl.NextUrl, crawl.PagesCrawled);
+                }
+
+                if (site.Contains("borntobefuck"))
+                {
+                    var bornToBeFuckApi = new BornToBeFuckAPI(_bornToBeFuckLogger);
+                    var crawl = await bornToBeFuckApi.CrawlCreatorsAsync(resumeUrl, maxPages);
+                    return (ConvertToExternalCreators(crawl.Creators), crawl.NextUrl, crawl.PagesCrawled);
+                }
+
+                if (IsCumstSite(site))
+                {
+                    var cumstApi = new CumstAPI(_cumstLogger);
+                    var crawl = await cumstApi.CrawlCreatorsAsync(resumeUrl, maxPages);
+                    return (ConvertToExternalCreators(crawl.Creators, CumstAPI.Domain), crawl.NextUrl, crawl.PagesCrawled);
                 }
 
                 return (new List<ExternalCreator>(), null, 0);
@@ -1475,7 +1714,8 @@ namespace Siphon.Pages
 
         /// <summary>
         /// Live text search against the source site, for names that aren't in the
-        /// locally cached creator listing. Only coomerfans supports it today.
+        /// locally cached creator listing. Coomerfans, Bunkr (balbums) and cum.st search the site; leakedzone opens the
+        /// creator's profile by exact username (its /search page is behind a Cloudflare check).
         /// </summary>
         private async Task<List<ExternalCreator>> SearchCreatorsFromApi(
             string site, string query, Func<string, Task> reportStatus)
@@ -1489,6 +1729,49 @@ namespace Siphon.Pages
                         query, ServiceType == "all" ? null : ServiceType);
                     return ConvertToExternalCreators(results, "coomerfans.com");
                 }
+                else if (IsLeakedZoneSite(site))
+                {
+                    var leakedZoneApi = new LeakedZoneAPI(_leakedZoneLogger);
+                    var results = await leakedZoneApi.SearchCreatorsAsync(query);
+                    return ConvertToExternalCreators(results, LeakedZoneAPI.Domain);
+                }
+
+                if (IsBunkrSite(site))
+                {
+                    var bunkrApi = new BunkrAPI(_bunkrLogger);
+                    var results = await bunkrApi.SearchCreatorsAsync(query);
+                    return ConvertToExternalCreators(results);
+                }
+
+                if (site.Contains("onlyfaphouse"))
+                {
+                    var onlyFapHouseApi = new OnlyFapHouseAPI(_onlyFapHouseLogger);
+                    var results = await onlyFapHouseApi.SearchCreatorsAsync(
+                        query, ServiceType == "all" ? null : ServiceType);
+                    return ConvertToExternalCreators(results);
+                }
+                if (site.Contains("coomer1"))
+                {
+                    var coomer1Api = new Coomer1API(_coomer1Logger);
+                    var results = await coomer1Api.SearchCreatorsAsync(
+                        query, ServiceType == "all" ? null : ServiceType);
+                    return ConvertToExternalCreators(results);
+                }
+
+                if (site.Contains("borntobefuck"))
+                {
+                    var bornToBeFuckApi = new BornToBeFuckAPI(_bornToBeFuckLogger);
+                    var results = await bornToBeFuckApi.SearchCreatorsAsync(query);
+                    return ConvertToExternalCreators(results);
+                }
+
+                if (IsCumstSite(site))
+                {
+                    var cumstApi = new CumstAPI(_cumstLogger);
+                    var results = await cumstApi.SearchCreatorsAsync(
+                        query, ServiceType == "all" ? null : ServiceType);
+                    return ConvertToExternalCreators(results, CumstAPI.Domain);
+                }
 
                 return new List<ExternalCreator>();
             }
@@ -1497,6 +1780,145 @@ namespace Siphon.Pages
                 _logger.LogError($"Error running live creator search: {ex.Message}");
                 return new List<ExternalCreator>();
             }
+        }
+
+        private List<ExternalPost> ConvertToExternalPosts(List<LeakedZoneAPI.PostResult> results)
+        {
+            return results.Select(r => new ExternalPost
+            {
+                Id = r.Id,
+                Title = r.Title,
+                User = r.User,
+                Service = r.Service,
+                ThumbnailUrl = r.ThumbnailUrl,
+                FirstVideoUrl = r.FirstVideoUrl,
+                OriginalUrl = r.OriginalUrl,
+                AttachmentCount = r.AttachmentCount,
+                HasVideo = r.HasVideo,
+                Published = r.Published,
+                VideoDuration = r.VideoDuration // the site shows each video's length on its card
+            }).ToList();
+        }
+
+        private List<ExternalCreator> ConvertToExternalCreators(List<LeakedZoneAPI.CreatorResult> results, string domain)
+        {
+            return results.Select((r, i) => new ExternalCreator
+            {
+                Id = r.Id,
+                Name = r.Name,
+                Service = r.Service,
+                ProfileIconUrl = r.ProfileIconUrl,
+                Updated = r.Updated,
+                Indexed = r.Indexed,
+                Favorited = r.Favorited, // total views on the site
+                SortIndex = i,
+                OriginalUrl = $"https://{domain}/{r.Id}"
+            }).ToList();
+        }
+
+        private List<ExternalPost> ConvertToExternalPosts(List<BunkrAPI.PostResult> results)
+        {
+            return results.Select(r => new ExternalPost
+            {
+                Id = r.Id,
+                Title = r.Title,
+                User = r.User,
+                Service = r.Service,
+                ThumbnailUrl = r.ThumbnailUrl,
+                FirstVideoUrl = r.FirstVideoUrl,
+                OriginalUrl = r.OriginalUrl,
+                AttachmentCount = r.AttachmentCount,
+                HasVideo = r.HasVideo,
+                Published = r.Published,
+                VideoDuration = 0
+            }).ToList();
+        }
+
+        // Bunkr albums act as the artists. Favorited carries the album's file count.
+        private List<ExternalCreator> ConvertToExternalCreators(List<BunkrAPI.CreatorResult> results)
+        {
+            return results.Select((r, i) => new ExternalCreator
+            {
+                Id = r.Id,
+                Name = r.Name,
+                Service = r.Service,
+                ProfileIconUrl = r.ProfileIconUrl,
+                Updated = r.Updated,
+                Indexed = r.Indexed,
+                Favorited = r.Favorited,
+                SortIndex = i,
+                OriginalUrl = $"https://bunkr.cr/a/{r.Id}"
+            }).ToList();
+        }
+
+        private List<ExternalPost> ConvertToExternalPosts(List<BornToBeFuckAPI.PostResult> results)
+        {
+            return results.Select(r => new ExternalPost
+            {
+                Id = r.Id,
+                Title = r.Title,
+                User = r.User,
+                Service = r.Service,
+                ThumbnailUrl = r.ThumbnailUrl,
+                FirstVideoUrl = r.FirstVideoUrl,
+                OriginalUrl = r.OriginalUrl,
+                AttachmentCount = r.AttachmentCount,
+                HasVideo = r.HasVideo,
+                Published = r.Published,
+                VideoDuration = r.VideoDuration // the site lists every video's length, so no ffprobe needed
+            }).ToList();
+        }
+
+        // Channels arrive in the site's ranking order (most watched first), so SortIndex = rank
+        // and "Popularity" follows the site's own ranking.
+        private List<ExternalCreator> ConvertToExternalCreators(List<BornToBeFuckAPI.CreatorResult> results)
+        {
+            return results.Select((r, i) => new ExternalCreator
+            {
+                Id = r.Id,
+                Name = r.Name,
+                Service = r.Service,
+                ProfileIconUrl = r.ProfileIconUrl,
+                Updated = r.Updated,
+                Indexed = r.Indexed,
+                Favorited = r.Favorited,
+                SortIndex = i,
+                OriginalUrl = r.OriginalUrl
+            }).ToList();
+        }
+
+        private List<ExternalPost> ConvertToExternalPosts(List<CumstAPI.PostResult> results)
+        {
+            return results.Select(r => new ExternalPost
+            {
+                Id = r.Id,
+                Title = r.Title,
+                User = r.User,
+                Service = r.Service,
+                ThumbnailUrl = r.ThumbnailUrl,
+                FirstVideoUrl = r.FirstVideoUrl,
+                OriginalUrl = r.OriginalUrl,
+                AttachmentCount = r.AttachmentCount,
+                HasVideo = r.HasVideo,
+                Published = r.Published,
+                VideoDuration = r.VideoDuration // from the API, so no ffprobe pass is needed
+            }).ToList();
+        }
+
+        private List<ExternalCreator> ConvertToExternalCreators(List<CumstAPI.CreatorResult> results, string domain)
+        {
+            return results.Select((r, i) => new ExternalCreator
+            {
+                Id = r.Id,
+                Name = r.Name,
+                Service = r.Service,
+                ProfileIconUrl = r.ProfileIconUrl,
+                Updated = r.Updated,
+                Indexed = r.Indexed,
+                Favorited = r.Favorited,
+                SortIndex = i,
+                OriginalUrl = $"https://{domain}/creators/{r.Service}/{r.Id}"
+            }).ToList();
         }
 
         private List<ExternalPost> ConvertToExternalPosts(List<PawchiveAPI.PostResult> results)
@@ -1569,6 +1991,42 @@ namespace Siphon.Pages
             }).ToList();
         }
 
+        private List<ExternalPost> ConvertToExternalPosts(List<OnlyFapHouseAPI.PostResult> results)
+        {
+            return results.Select(r => new ExternalPost
+            {
+                Id = r.Id,
+                Title = r.Title,
+                User = r.User,
+                Service = r.Service,
+                ThumbnailUrl = r.ThumbnailUrl,
+                FirstVideoUrl = r.FirstVideoUrl,
+                OriginalUrl = r.OriginalUrl,
+                AttachmentCount = r.AttachmentCount,
+                HasVideo = r.HasVideo,
+                Published = r.Published,
+                VideoDuration = 0
+            }).ToList();
+        }
+
+        private List<ExternalPost> ConvertToExternalPosts(List<Coomer1API.PostResult> results)
+        {
+            return results.Select(r => new ExternalPost
+            {
+                Id = r.Id,
+                Title = r.Title,
+                User = r.User,
+                Service = r.Service,
+                ThumbnailUrl = r.ThumbnailUrl,
+                FirstVideoUrl = r.FirstVideoUrl,
+                OriginalUrl = r.OriginalUrl,
+                AttachmentCount = r.AttachmentCount,
+                HasVideo = r.HasVideo,
+                Published = r.Published,
+                VideoDuration = 0
+            }).ToList();
+        }
+
         private List<ExternalPost> ConvertToExternalPosts(List<CoomerAPI.PostResult> results)
         {
             return results.Select(r => new ExternalPost
@@ -1602,6 +2060,24 @@ namespace Siphon.Pages
                 HasVideo = r.HasVideo,
                 Published = r.Published,
                 VideoDuration = 0
+            }).ToList();
+        }
+
+        private List<ExternalPost> ConvertToExternalPosts(List<NotFansAPI.PostResult> results)
+        {
+            return results.Select(r => new ExternalPost
+            {
+                Id = r.Id,
+                Title = r.Title,
+                User = r.User,
+                Service = r.Service,
+                ThumbnailUrl = r.ThumbnailUrl,
+                FirstVideoUrl = r.FirstVideoUrl,
+                OriginalUrl = r.OriginalUrl,
+                AttachmentCount = r.AttachmentCount,
+                HasVideo = r.HasVideo,
+                Published = r.Published,
+                VideoDuration = r.VideoDuration // read from the video page, so no ffprobe needed
             }).ToList();
         }
 
@@ -1656,6 +2132,38 @@ namespace Siphon.Pages
             }).ToList();
         }
 
+        private List<ExternalCreator> ConvertToExternalCreators(List<OnlyFapHouseAPI.CreatorResult> results)
+        {
+            return results.Select((r, i) => new ExternalCreator
+            {
+                Id = r.Id,
+                Name = r.Name,
+                Service = r.Service,
+                ProfileIconUrl = r.ProfileIconUrl,
+                Updated = r.Updated,
+                Indexed = r.Indexed,
+                Favorited = r.Favorited,
+                SortIndex = i,
+                OriginalUrl = OnlyFapHouseAPI.BuildCreatorUrl(r.Service, r.Id, r.Name)
+            }).ToList();
+        }
+
+        private List<ExternalCreator> ConvertToExternalCreators(List<Coomer1API.CreatorResult> results)
+        {
+            return results.Select((r, i) => new ExternalCreator
+            {
+                Id = r.Id,
+                Name = r.Name,
+                Service = r.Service,
+                ProfileIconUrl = r.ProfileIconUrl,
+                Updated = r.Updated,
+                Indexed = r.Indexed,
+                Favorited = r.Favorited,
+                SortIndex = i,
+                OriginalUrl = Coomer1API.BuildCreatorUrl(r.Service, r.Id, r.Name)
+            }).ToList();
+        }
+
         private List<ExternalCreator> ConvertToExternalCreators(List<CoomerAPI.CreatorResult> results, string domain)
         {
             return results.Select((r, i) => new ExternalCreator
@@ -1694,11 +2202,13 @@ namespace Siphon.Pages
 
             try
             {
-                string domain = url.Contains("kemono") ? "kemono.cr" : url.Contains("coomerfans") ? "coomerfans.com" : url.Contains("coomer") ? "coomer.st" : "rule34.xxx";
-                string cookie = url.Contains("kemono") ? _kemonoSession : url.Contains("coomer") ? _coomerSession : "";
+                string coomerFansFamilyDomain = CoomerFansFamilyDomain(url);
+                string domain = coomerFansFamilyDomain ?? (CumstAPI.IsCumstUrl(url) ? CumstAPI.Domain : BunkrAPI.IsBunkrUrl(url) ? "bunkr.cr" : url.Contains("kemono") ? "kemono.cr" : url.Contains("coomerfans") ? "coomerfans.com" : url.Contains("coomer") ? "coomer.st" : "rule34.xxx");
+                string cookie = coomerFansFamilyDomain != null ? "" : (url.Contains("kemono") ? _kemonoSession : url.Contains("coomer") ? _coomerSession : "");
                 string headers = url.Contains("rule34")
                  ? "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36\r\nReferer: https://rule34.xxx/\r\n"
                  : $"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36\r\nReferer: https://{domain}/\r\nCookie: session={cookie}";
+                if (BornToBeFuckAPI.IsBornToBeFuckUrl(url)) headers = BornToBeFuckAPI.MediaHeaders;
 
                 double duration = await GetVideoDuration(url, headers);
 
@@ -1719,6 +2229,11 @@ namespace Siphon.Pages
 
             url = System.Web.HttpUtility.HtmlDecode(url);
 
+            if (BunkrAPI.IsBunkrThumbnail(url))
+            {
+                return await ServeBunkrThumbnailAsync(url);
+            }
+
             if (PawchiveAPI.IsPawchiveUrl(url))
             {
                 if (IsVideo(url)) return NotFound(); // no frame grabbing from Pawchive's file servers
@@ -1732,6 +2247,21 @@ namespace Siphon.Pages
                 catch (Exception ex)
                 {
                     _logger.LogWarning($"Pawchive image failed: {ex.Message}");
+                    return NotFound();
+                }
+            }
+
+            if (CumstAPI.IsCumstUrl(url) && !IsVideo(url))
+            {
+                try
+                {
+                    var image = await CumstAPI.FetchImageAsync(url, _cumstLogger, HttpContext.RequestAborted);
+                    if (image == null) return NotFound();
+                    return File(image.Value.Data, image.Value.ContentType);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning($"cum.st image failed: {ex.Message}");
                     return NotFound();
                 }
             }
@@ -1775,7 +2305,72 @@ namespace Siphon.Pages
             }
         }
 
-        private async Task<IActionResult> GenerateAndServeVideoFrame(string videoUrl)
+        /// <summary>
+        /// Bunkr's thumbnail host is unreliable (404/502/504, also on bunkr.cr itself).
+        /// Try it once, then fall back to the real file on Bunkr's CDN: a frame grab for a
+        /// video, the image itself for a picture. Results are cached on disk under the
+        /// thumbnail's URL, because the signed CDN link changes every couple of hours.
+        /// </summary>
+        private async Task<IActionResult> ServeBunkrThumbnailAsync(string url)
+        {
+            var token = HttpContext.RequestAborted;
+            var bunkrApi = new BunkrAPI(_bunkrLogger);
+
+            string thumbDir = Path.Combine(_env.WebRootPath, "VideoThumbnailsCache");
+            if (!Directory.Exists(thumbDir)) Directory.CreateDirectory(thumbDir);
+
+            string cacheKey = BunkrAPI.ThumbnailCacheKey(url);
+            using (var sha = SHA256.Create())
+            {
+                string hash = Convert.ToHexString(sha.ComputeHash(Encoding.UTF8.GetBytes(cacheKey)));
+                string imagePath = Path.Combine(thumbDir, $"{hash}.img");
+                string framePath = Path.Combine(thumbDir, $"{hash}.jpg");
+
+                if (System.IO.File.Exists(framePath)) return File(System.IO.File.OpenRead(framePath), "image/jpeg");
+                if (System.IO.File.Exists(imagePath)) return File(System.IO.File.OpenRead(imagePath), "image/jpeg");
+
+                try
+                {
+                    var thumb = await bunkrApi.FetchThumbnailAsync(url, token);
+                    if (thumb != null) return File(thumb.Value.Data, thumb.Value.ContentType);
+
+                    var fallback = await bunkrApi.ResolveThumbnailFallbackAsync(url);
+                    if (string.IsNullOrEmpty(fallback.MediaUrl))
+                    {
+                        _logger.LogWarning($"Bunkr thumbnail and fallback both failed: {url}");
+                        return NotFound();
+                    }
+
+                    if (fallback.IsVideo || IsVideo(fallback.MediaUrl))
+                        return await GenerateAndServeVideoFrame(fallback.MediaUrl, cacheKey);
+
+                    var image = await bunkrApi.FetchCdnImageAsync(fallback.MediaUrl, token);
+                    if (image == null) return NotFound();
+
+                    try
+                    {
+                        await System.IO.File.WriteAllBytesAsync(imagePath, image.Value.Data, token);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning($"Could not cache Bunkr thumbnail: {ex.Message}");
+                    }
+
+                    return File(image.Value.Data, image.Value.ContentType);
+                }
+                catch (OperationCanceledException)
+                {
+                    return new EmptyResult();
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning($"Bunkr thumbnail failed: {ex.Message}");
+                    return NotFound();
+                }
+            }
+        }
+
+        private async Task<IActionResult> GenerateAndServeVideoFrame(string videoUrl, string cacheKey = null)
         {
             string thumbDir = Path.Combine(_env.WebRootPath, "VideoThumbnailsCache");
             if (!Directory.Exists(thumbDir)) Directory.CreateDirectory(thumbDir);
@@ -1783,7 +2378,7 @@ namespace Siphon.Pages
             videoUrl = await SharedScraperLogic.ResolveRedGifsUrlAsync(videoUrl, CancellationToken.None);
 
             using var sha = SHA256.Create();
-            var bytes = Encoding.UTF8.GetBytes(videoUrl);
+            var bytes = Encoding.UTF8.GetBytes(cacheKey ?? videoUrl);
             var hash = Convert.ToHexString(sha.ComputeHash(bytes));
             string filePath = Path.Combine(thumbDir, $"{hash}.jpg");
 
@@ -1797,8 +2392,9 @@ namespace Siphon.Pages
             {
                 if (System.IO.File.Exists(filePath)) return File(System.IO.File.OpenRead(filePath), "image/jpeg");
 
-                string domain = videoUrl.Contains("kemono") ? "kemono.cr" : videoUrl.Contains("coomerfans") ? "coomerfans.com" : videoUrl.Contains("coomer") ? "coomer.st" : videoUrl.Contains("rule34") ? "rule34.xxx" : "reddit.com";
-                string cookie = videoUrl.Contains("kemono") ? _kemonoSession : videoUrl.Contains("coomer") ? _coomerSession : videoUrl.Contains("reddit.com") ? _redditCookie : "";
+                string coomerFansFamilyDomain = CoomerFansFamilyDomain(videoUrl);
+                string domain = coomerFansFamilyDomain ?? (CumstAPI.IsCumstUrl(videoUrl) ? CumstAPI.Domain : BunkrAPI.IsBunkrUrl(videoUrl) ? "bunkr.cr" : videoUrl.Contains("kemono") ? "kemono.cr" : videoUrl.Contains("coomerfans") ? "coomerfans.com" : videoUrl.Contains("coomer") ? "coomer.st" : videoUrl.Contains("rule34") ? "rule34.xxx" : NotFansAPI.IsNotFansUrl(videoUrl) ? NotFansAPI.Domain : "reddit.com");
+                string cookie = coomerFansFamilyDomain != null ? "" : (videoUrl.Contains("kemono") ? _kemonoSession : videoUrl.Contains("coomer") ? _coomerSession : videoUrl.Contains("reddit.com") ? _redditCookie : "");
 
                 string headers = $"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36\r\n";
                 if (videoUrl.Contains("rule34"))

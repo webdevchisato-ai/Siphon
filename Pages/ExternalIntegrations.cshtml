@@ -929,11 +929,18 @@
                             <label class="form-label small fw-bold">Site</label>
                             <select asp-for="Site" id="siteSelect" class="form-select form-select-sm">
                                 <option value="coomerfans.com">CoomerFans.com</option>
+                                <option value="onlyfaphouse.com">OnlyFapHouse.com</option>
+                                <option value="coomer1.com">Coomer1.com</option>
                                 <option value="rule34.xxx">Rule34.xxx</option>
                                 <option value="reddit.com">Reddit.com</option>
                                 <option value="kemono.cr">Kemono.cr</option>
                                 <option value="pawchive.pw">Pawchive.pw</option>
                                 <option value="coomer.st">Coomer.st</option>
+                                <option value="leakedzone.com">LeakedZone.com</option>
+                                <option value="bunkr.cr">Bunkr.cr (Balbums.st)</option>
+                                <option value="notfans.com">NotFans.com</option>
+                                <option value="borntobefuck.com">BornToBeFuck.com</option>
+                                <option value="cum.st">Cum.st</option>
                             </select>
                         </div>
 
@@ -941,17 +948,29 @@
                             <label class="form-label small fw-bold">Service</label>
                             <select asp-for="ServiceType" id="serviceSelect" class="form-select form-select-sm">
                                 <option value="all">Global Search (Text)</option>
-                                <option value="patreon" data-site="kemono.cr pawchive.pw">Patreon</option>
+                                <option value="patreon" data-site="kemono.cr pawchive.pw cum.st">Patreon</option>
                                 <option value="fanbox" data-site="kemono.cr pawchive.pw">Fanbox</option>
                                 <option value="gumroad" data-site="kemono.cr">Gumroad</option>
                                 <option value="subscribestar" data-site="kemono.cr pawchive.pw">SubscribeStar</option>
                                 <option value="fantia" data-site="kemono.cr">Fantia</option>
                                 <option value="discord" data-site="kemono.cr">Discord</option>
                                 <option value="dlsite" data-site="kemono.cr">DLsite</option>
-                                <option value="onlyfans" data-site="coomer.st coomerfans.com">OnlyFans</option>
-                                <option value="fansly" data-site="coomer.st coomerfans.com">Fansly</option>
-                                <option value="candfans" data-site="coomer.st">CandFans</option>
+                                <option value="onlyfans" data-site="coomer.st coomerfans.com onlyfaphouse.com coomer1.com cum.st">OnlyFans</option>
+                                <option value="fansly" data-site="coomer.st coomerfans.com onlyfaphouse.com coomer1.com cum.st">Fansly</option>
+                                <option value="candfans" data-site="coomer.st coomerfans.com onlyfaphouse.com coomer1.com">CandFans</option>
                                 <option value="reddit" data-site="reddit.com">Reddit (Subreddit)</option>
+                                <option value="video" data-site="leakedzone.com">Videos</option>
+                                <option value="video-views" data-site="leakedzone.com">Videos (Most Viewed)</option>
+                                <option value="video-longest" data-site="leakedzone.com">Videos (Longest)</option>
+                                <option value="short" data-site="leakedzone.com">Shorts</option>
+                                <option value="bunkr" data-site="bunkr.cr">Bunkr Albums</option>
+                                <option value="post_date" data-site="notfans.com">Sort: Latest</option>
+                                <option value="video_viewed" data-site="notfans.com">Sort: Most Viewed</option>
+                                <option value="rating" data-site="notfans.com">Sort: Top Rated</option>
+                                <option value="duration" data-site="notfans.com">Sort: Longest</option>
+                                <option value="most_commented" data-site="notfans.com">Sort: Most Commented</option>
+                                <option value="most_favourited" data-site="notfans.com">Sort: Most Favourited</option>
+                                <option value="channel" data-site="borntobefuck.com">Channel</option>
                             </select>
                             <small class="text-muted" style="font-size: 0.7em;">Select a service to find a specific User ID.</small>
                         </div>
@@ -1174,6 +1193,11 @@
 </div>
 
 <script>
+    // Sites that run the coomerfans engine (scraped HTML, /u/ or /c/ profile URLs).
+    const coomerFansFamilySites = ['coomerfans.com', 'onlyfaphouse.com', 'coomer1.com'];
+    function isCoomerFansFamily(site) {
+        return coomerFansFamilySites.includes((site || '').toLowerCase());
+    }
     // --- 0. DYNAMIC FILTER VISIBILITY ---
     const viewModeSelect = document.getElementById('viewModeSelect');
     const artistFilters = document.querySelectorAll('.artist-specific-filter');
@@ -1226,12 +1250,49 @@
             redditSelect.style.display = 'block';
             hint.innerText = '';
             populateRedditDropdown();
-        } else if (selectedSite === 'coomerfans.com') {
+        } else if (isCoomerFansFamily(selectedSite)) {
             searchLabel.innerText = "User ID, Name or Profile URL";
             searchInput.placeholder = "id/username";
             searchInput.style.display = 'block';
             redditSelect.style.display = 'none';
-            hint.innerText = 'Accepts a name, "id/username", or a full /u/ profile URL.';
+            hint.innerText = selectedSite === 'onlyfaphouse.com'
+                ? 'Accepts a name, "id/username", or a full /c/ profile URL.'
+                : 'Accepts a name, "id/username", or a full /u/ profile URL.';
+        } else if (selectedSite === 'leakedzone.com') {
+            searchLabel.innerText = "Username or Profile URL";
+            searchInput.placeholder = "e.g. belledelphine";
+            searchInput.style.display = 'block';
+            redditSelect.style.display = 'none';
+            hint.innerText = viewModeSelect.value === 'artists'
+                ? 'Exact username (as in leakedzone.com/username) finds creators not crawled yet.'
+                : 'Leave empty for the newest videos site-wide (Longest and Shorts need a creator).';
+        } else if (selectedSite === 'bunkr.cr') {
+            searchLabel.innerText = "Album Title, ID or URL";
+            searchInput.placeholder = "e.g. 4SqhQUiz";
+            searchInput.style.display = 'block';
+            redditSelect.style.display = 'none';
+            hint.innerText = 'Artists: searches album titles on balbums.st. Posts: an album ID or a bunkr.cr/a/ link.';
+        } else if (selectedSite === 'notfans.com') {
+            searchLabel.innerText = "Search Text";
+            searchInput.placeholder = "e.g. megnutt";
+            searchInput.style.display = 'block';
+            redditSelect.style.display = 'none';
+            hint.innerText = 'Leave empty for the latest uploads. Pick a sort order under Service (sorting applies to searches only).';
+        } else if (selectedSite === 'borntobefuck.com') {
+            const channelMode = serviceSelect.value === 'channel';
+            searchLabel.innerText = channelMode ? "Channel Name or URL" : "Search Text";
+            searchInput.placeholder = channelMode ? "e.g. lily-phillips" : "e.g. blonde";
+            searchInput.style.display = 'block';
+            redditSelect.style.display = 'none';
+            hint.innerText = channelMode
+                ? 'Accepts a channel name, @@name, or a full borntobefuck.com/@@name URL.'
+                : 'Leave empty for the latest videos. Pick "Channel" to list one channel\'s videos.';
+        } else if (selectedSite === 'cum.st') {
+            searchLabel.innerText = "User ID, Name or Profile URL";
+            searchInput.placeholder = "e.g. 126349925 or username";
+            searchInput.style.display = 'block';
+            redditSelect.style.display = 'none';
+            hint.innerText = 'Pick a service for one creator (ID, username or cum.st link). Global Search searches post text (3+ characters). Only Videos and video length are filtered by cum.st itself.';
         } else {
             searchLabel.innerText = "User ID or Name";
             searchInput.placeholder = "e.g. 3295915";
@@ -1241,13 +1302,21 @@
         }
 
         if (sortHint) {
-            sortHint.innerText = (selectedSite === 'coomerfans.com')
-                ? 'CoomerFans exposes no favourites/dates – these fall back to site order.'
-                : '';
+            sortHint.innerText = isCoomerFansFamily(selectedSite)
+                ? 'This site exposes no favourites/dates – these fall back to site order.'
+                : (selectedSite === 'leakedzone.com')
+                    ? 'LeakedZone: Popularity uses total views; dates fall back to site order.'
+                : (selectedSite === 'bunkr.cr')
+                    ? 'Bunkr albums: the star number is the file count, so Popularity sorts by album size. Date Updated keeps newest first.'
+                : (selectedSite === 'borntobefuck.com')
+                    ? 'BornToBeFuck has no favourites: Popularity follows the site\'s ranking, dates are when the channel was added.'
+                    : '';
         }
     }
 
     viewModeSelect.addEventListener('change', toggleFilters);
+    viewModeSelect.addEventListener('change', updateSearchLabels);
+    serviceSelect.addEventListener('change', updateSearchLabels);
 
     // Updated Site Select Event Listener to force Reddit settings
     siteSelect.addEventListener('change', () => {
@@ -1257,7 +1326,7 @@
             toggleFilters();
         }
 
-        if (siteSelect.value === 'rule34.xxx') {
+        if (siteSelect.value === 'rule34.xxx' || siteSelect.value === 'notfans.com') {
             viewModeSelect.value = 'posts';
             toggleFilters();
         }
@@ -1535,7 +1604,7 @@
 
             const initialOffset = parseInt(params.get('Offset') || '0', 10);
             const selectedSite = params.get('Site') || '';
-            if (!selectedSite.includes('coomerfans') &&
+            if (!isCoomerFansFamily(selectedSite) &&
                 initialOffset === 0 && paginationState.hasMore && paginationState.totalPages < 2) {
                 await discoverMorePages(1);
             }
@@ -1922,7 +1991,7 @@
         document.getElementById('serviceSelect').value = service;
         const selectedSite = document.getElementById('siteSelect').value;
         document.getElementById('SearchUser').value =
-            selectedSite.includes('coomerfans') && activeUrl ? activeUrl : id;
+            isCoomerFansFamily(selectedSite) && activeUrl ? activeUrl : id;
         document.getElementById('ArtistOffset').value = document.getElementById('Offset').value;
         document.getElementById('ReturnToArtists').value = 'true';
         document.getElementById('Offset').value = '0';
